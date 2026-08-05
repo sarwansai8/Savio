@@ -21,6 +21,10 @@ dynamic = ["version"]
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    # A hang costs a CI job's entire budget and reports nothing useful. Step 9
+    # produced one: opening a FIFO blocked inside `open()`, before any deadline
+    # check could run. Earned its place rather than added defensively.
+    "pytest-timeout>=2.3",
     "ruff>=0.6",
     "mypy>=1.11",
     "httpx>=0.27",  # ASGI test transport
@@ -36,6 +40,16 @@ packages = ["src/saivio_core"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-q"
+# Suite-wide ceiling. Well above the slowest legitimate test - the integration
+# suite waits up to 30s for a child's handshake - and far below "the CI job ran
+# out of time". A test that trips this is a hang, and a hang is a defect.
+timeout = 120
+# "thread" dumps every stack and then kills the process. The alternative,
+# "signal", interrupts only the test but is POSIX-only - and Windows is the target
+# platform, so it would silently not apply where it is most needed. Killing the
+# process is also the honest response to the failure this guards: a thread stuck
+# in a blocking read cannot be interrupted, only abandoned.
+timeout_method = "thread"
 
 [tool.ruff]
 target-version = "py310"

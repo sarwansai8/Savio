@@ -9,19 +9,25 @@ Living state of the repository. Updated when work completes, not in batches
 
 ## Current position
 
-**Milestone 2 — Security Boundary and Authorization.** Steps 1–8 of 12 complete,
-plus C2 (structured logging). CI written. Next: Step 9 (first capability).
+**Milestone 2 — Security Boundary and Authorization.** Steps 1–8 complete, C2
+complete, Step 9 **partially complete and blocked on N2**. All work through C2 is
+committed (8 commits); nothing is pushed.
 
-Verified at the close of C2 (Linux, Python 3.10):
+Verified (Linux, Python 3.10):
 
 ```
 RUFF             All checks passed!
-RUFF FORMAT      62 files already formatted
-MYPY STRICT      Success: no issues found in 61 source files
-PYTEST+COVERAGE  507 passed, 2 skipped — total coverage 97.89% (gate 90%)
+RUFF FORMAT      67 files already formatted
+MYPY STRICT      Success: no issues found in 67 source files
+PYTEST+COVERAGE  559 passed, 2 skipped — total coverage 97.72% (gate 90%)
 ```
 
-Previous baseline at the close of Step 8 + CI: 425 passed, 2 skipped, 93.29%.
+Baselines: Step 8 + CI = 425 passed / 93.29%. C2 = 507 passed / 97.89%.
+
+**Step 9 — first real capability. Done and verified:** `file.hash`
+(`READ_ONLY` + `EgressClass.NONE`), the first `Executor` implementation, the
+capability contract registry, and 52 tests. **Not done:** the HTTP route, because
+it cannot carry a real filesystem path — see N2.
 
 **CI is UNVERIFIED** until it runs on GitHub. Four jobs: Ubuntu × 3.10/3.12/3.13,
 Windows gates, and a cross-platform audit fixture that closes TESTPLAN F14.
@@ -40,6 +46,8 @@ Windows gates, and a cross-platform audit fixture that closes TESTPLAN F14.
 | M2 Step 7 — Audit subsystem | Complete. F1–F13 pass; F14 closed by CI |
 | M2 Step 8 — Execution dispatcher | Complete, 28 tests |
 | C2 — Structured logging | Complete, 82 tests. ADR-001 §5.3 now emitted |
+| M2 Step 9 — First capability | Executor + contract registry done, 52 tests. Route blocked on N2 |
+| CQS — Capability Quality Standard | Executable, not a document: `registry.py` refuses bad contracts at import; `test_contracts.py` parametrises over every row |
 | CI/CD | Written, unverified until first GitHub run |
 
 ## Agreed next sequence (2026-08-05)
@@ -135,6 +143,57 @@ knobs need to be knobs.
 **C4 — Fragmented exception hierarchy.** Five independent roots, inconsistent
 base classes. No common `SaivioError`. Cheap to fix, easier once capability
 error mapping exists.
+
+## Blocked — needs your decision before the route can be wired
+
+**N2 — `X-Saivio-Target` cannot carry a non-ASCII path.** Measured, not
+suspected:
+
+```
+sent (utf-8)      b'C:/Users/sai/\xe0\xb2\x95\xe0\xb2\xa8...'
+decoded (latin-1) 'C:/Users/sai/à²à²¨à³à²¨à²¡/c...'
+round trips?      False
+```
+
+`AuthorizationMiddleware._header()` decodes header bytes as latin-1, so a path
+containing Kannada, an accented character, or any non-ASCII byte reaches the
+audit log as mojibake — **silently, with no error**. ADR-003's own cross-platform
+fixture deliberately tests NFC-composed `café` and Kannada targets, so the audit
+log is explicitly specified to carry Unicode targets. The transport carrying them
+cannot.
+
+`file.hash` is the first capability whose targets are real filesystem paths, which
+is why this surfaces now rather than earlier: `system.ping` and `system.confirm`
+have no target worth recording.
+
+This is not fixable inside Step 9 without touching how audit records targets and
+how confirmations bind to them — ADR-002 §6 and ADR-003 territory. Three options,
+and the choice is yours:
+
+1. **Percent-encode the target header.** ASCII-safe, reversible, one decode at the
+   boundary. Audit records the decoded form. Smallest change; needs an ADR-003
+   changelog row stating the encoding, because the hashed payload's target field
+   changes meaning.
+2. **Carry the target in the request body.** Correct UTF-8 by construction, but
+   middleware does not read bodies — so the audit *intent* record would carry
+   `target=None`, and ADR-002 §4.3 requires intent to be durable *before*
+   execution. That trades a correctness bug for an audit gap; I do not recommend
+   it.
+3. **Restrict `file.hash` to ASCII paths.** Refuses legitimate work on any
+   machine with a non-English username. Not viable for a product aimed at
+   everyone.
+
+I have implemented and verified everything that does not depend on this. The
+route is not wired.
+
+**N3 — `Capability.scope` is a latent no-op.** `authorize()` accepts `target=` and
+enforces `scope` against it (`decision.py:70`), but
+`AuthorizationMiddleware` calls `authorize(capability, caller=..., grants=...)`
+with no `target`. So `DenialReason.OUT_OF_SCOPE` is unreachable and every
+capability's `scope` is ignored. Harmless today — no capability declares a scope —
+and load-bearing the moment one wants "only inside this folder". Same class of
+defect as D2: code that looks like a control and is not. Found while designing
+Step 9; not fixed inside it.
 
 ## New — introduced by C2, needs your decision
 
