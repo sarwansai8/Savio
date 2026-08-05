@@ -82,6 +82,54 @@ Run against a live sidecar, not a test client — v1 of this project shipped a w
 
 ---
 
+## F. Audit log (Step 7 — ADR-003)
+
+Acceptance criteria for Step 7. Agreed 2026-08-05; these decide whether the
+implementation is correct, not the ADR.
+
+| # | Property | Note |
+|---|---|---|
+| F1 | Canonical serialisation is deterministic | Same logical record produces byte-identical output across runs, dict insertion orders, and process restarts |
+| F2 | Verifier detects single-record corruption | Flip one byte in the middle of the log; verification fails at that record and names it |
+| F3 | Truncation is detected | Cut the file short mid-chain and at a record boundary; both fail |
+| F4 | Reordered records fail verification | Swap two adjacent lines; `previous_hash` no longer matches |
+| F5 | Sequence gaps are detected | Delete a record entirely; both the gap and the broken chain are reported |
+| F6 | Concurrent writers cannot fork the chain | N threads appending simultaneously produce one chain with contiguous sequence numbers and no duplicate `previous_hash` |
+| F7 | `fsync` failure prevents execution | Inject a failing `fsync`; assert the mutating operation is refused and nothing ran |
+
+Additional properties implied by ADR-003 and enforced here:
+
+| # | Property |
+|---|---|
+| F8 | A record's `format` change breaks its own hash — no downgrade to a weaker verifier |
+| F9 | A record moved between `chain_id`s fails verification |
+| F10 | Genesis record is distinguishable from a front-truncated log |
+| F11 | No secret, file content, transcript, or confirmation **nonce** ever appears in the log — only the token handle |
+| F12 | Targets appear hashed, never in clear |
+| F13 | The log is not written inside the repository or any synced path |
+| F14 | **Verification is deterministic across platforms.** A log written on one supported platform verifies byte-for-byte on another, given identical records |
+
+**On F14.** The whole design rests on canonical serialisation, and canonical
+means nothing if it is canonical only per-platform. Four ways this breaks, each
+plausible:
+
+- **Line endings.** Opening the log in Python's default text mode on Windows
+  translates `\n` to `\r\n` on write. The record bytes then differ from the same
+  record written on POSIX, and every hash with them. The file must be opened in
+  binary mode, or with `newline=""`. This is the most likely of the four and the
+  easiest to introduce by accident.
+- **Locale.** Any formatting that consults the locale — number separators,
+  casing — produces different bytes under a different `LANG`.
+- **Unicode normalisation.** A target composed differently (NFC vs NFD, as macOS
+  filesystems produce) must normalise to the same form before hashing, or the
+  same file yields two different `target_hash` values.
+- **Timestamps.** Precision and offset formatting must be fixed, not
+  platform-default. `+00:00` and `Z` are the same instant and different bytes.
+
+F14 cannot be satisfied on one machine. It requires a log produced on Linux and
+verified on Windows, or the reverse — the verification is the point, not the
+generation.
+
 ## Coverage rule
 
 Coverage percentage is a proxy and not a target (`ENGINEERING.md` §4). The gate for this milestone is **every row above green**, not a number. A test that would still pass with the feature deleted does not count toward it.
