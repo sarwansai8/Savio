@@ -1,0 +1,86 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "saivio-core"
+description = "Saivio sidecar core - local-first AI operating system."
+requires-python = ">=3.10"
+dependencies = [
+    # ADR-001 selects loopback HTTP as the transport. Starlette (via FastAPI)
+    # provides the ASGI plumbing; uvicorn serves it on a socket we bind
+    # ourselves, so that binding happens strictly after authentication is
+    # installed (ADR-001 section 5.2).
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
+# Version lives in src/saivio_core/__init__.py and is read from there. Declaring
+# it in one place removes the drift invariant instead of testing for it.
+dynamic = ["version"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "httpx>=0.27",  # ASGI test transport
+]
+
+[tool.hatch.version]
+path = "src/saivio_core/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/saivio_core"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# S = flake8-bandit. Kept on in src deliberately: a bare `assert` guarding a
+# security check is stripped by `python -O`, which has already caused a
+# false-negative in this project's history.
+# TID = flake8-tidy-imports, which provides the banned-api rule below.
+select = ["E", "F", "I", "B", "UP", "S", "N", "RUF", "TID"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# ADR-001 section 6.3: a child process inheriting the parent environment
+# receives the root-of-trust credential. One forgotten `env=` argument reopens
+# that path, and the code still works, so review will not catch it. Enforced
+# here instead.
+"subprocess".msg = "Use saivio_core.security.run_child(); direct subprocess use bypasses environment sanitisation (ADR-001 section 6.3)."
+"os.system".msg = "Use saivio_core.security.run_child(); os.system invokes a shell."
+"os.popen".msg = "Use saivio_core.security.run_child(); os.popen invokes a shell."
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]  # asserts are the point of a test
+# The sanctioned wrapper is the one place subprocess may be imported.
+"src/saivio_core/security/process.py" = ["TID251"]
+# Win32 structure and constant names must match the API they mirror exactly.
+# Renaming them to satisfy a style rule would make them unverifiable against
+# Microsoft's documentation, which matters more here than naming consistency.
+"src/saivio_core/runtime/supervision.py" = ["N801", "N806"]
+# Tests must be able to spawn a child directly to prove the wrapper's
+# guarantees hold, and to prove an unsanitised spawn would have leaked.
+"tests/security/test_environment.py" = ["S101", "TID251"]
+# Integration tests spawn a long-lived sidecar, which the capture-oriented
+# launcher deliberately cannot express.
+"tests/runtime/test_sidecar_integration.py" = ["S101", "TID251"]
+"tests/runtime/test_handshake_and_shutdown.py" = ["S101", "TID251"]
+
+[tool.mypy]
+# Matches requires-python while there are no third-party stubs. If a dependency
+# ships stubs using `type X = ...`, this must move to "3.12": that syntax fails
+# during module-graph build, before per-module filtering, so follow_imports
+# cannot suppress it. Floor-version support is then enforced by CI running the
+# suite on 3.10, not by mypy.
+python_version = "3.10"
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]

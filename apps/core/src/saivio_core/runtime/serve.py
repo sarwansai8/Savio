@@ -1,0 +1,94 @@
+"""Sidecar startup, in the order ADR-001 section 5.2 requires.
+
+The whole point of this module is the sequence. Each step advances the
+lifecycle, so an accidental reordering during a future refactor raises rather
+than quietly opening a window in which an unauthenticated listener exists.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import TextIO
+
+import uvicorn
+
+from saivio_core.gateway import RejectionCounter, bind_loopback, create_app, format_ready_line
+from saivio_core.runtime.lifecycle import Lifecycle, SidecarState
+from saivio_core.runtime.supervision import watch_for_parent_exit
+from saivio_core.security import bootstrap_session_token
+
+__all__ = ["run_sidecar"]
+
+
+def run_sidecar(*, ready_stream: TextIO | None = None) -> int:
+    """Start the sidecar and serve until the parent goes away.
+
+    Returns a process exit code. Failures during startup are reported as a
+    non-zero code rather than a traceback on stdout, because stdout carries the
+    readiness handshake and a traceback there could be misparsed by the shell.
+    """
+    out = ready_stream if ready_stream is not None else sys.stdout
+    lifecycle = Lifecycle()
+
+    # 1. Credential first. Without it there is nothing to install, so there is
+    #    no point binding anything.
+    token = bootstrap_session_token()
+    lifecycle.advance(SidecarState.TOKEN_LOADED)
+
+    # 2. bootstrap_session_token scrubs as part of loading; recording the state
+    #    separately keeps the model honest about what has happened.
+    lifecycle.advance(SidecarState.ENVIRONMENT_SCRUBBED)
+
+    # 3. Build the app with the boundary in front. `authority` closes over a
+    #    mutable holder that is empty until the socket exists, so the app is
+    #    safe to hold before there is a port.
+    bound_authority: dict[str, str] = {}
+    counter = RejectionCounter()
+    app = create_app(
+        token=token,
+        authority=lambda: bound_authority.get("value"),
+        rejections=counter,
+    )
+    lifecycle.advance(SidecarState.MIDDLEWARE_INSTALLED)
+
+    # 4. Only now does a socket exist.
+    lifecycle.require(SidecarState.MIDDLEWARE_INSTALLED)
+    bound = bind_loopback()
+    bound_authority["value"] = bound.authority
+    lifecycle.advance(SidecarState.SOCKET_BOUND)
+
+    bound.sock.listen(128)
+    lifecycle.advance(SidecarState.LISTENING)
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            log_level="warning",
+            # Access logs would record attacker-controlled paths and headers
+            # verbatim. Rejections are counted by category instead (R8).
+            access_log=False,
+            # We own the socket, so uvicorn must not install handlers that
+            # would race with our own shutdown path.
+            lifespan="on",
+        )
+    )
+
+    def _stop() -> None:
+        server.should_exit = True
+
+    watch_for_parent_exit(_stop)
+
+    # 5. Announce only once serving is actually possible. The shell treats this
+    #    line as permission to connect, so emitting it early would produce
+    #    connection refused errors that look like our bug.
+    print(format_ready_line(bound.port), file=out, flush=True)
+    lifecycle.advance(SidecarState.SERVING)
+
+    try:
+        server.run(sockets=[bound.sock])
+    finally:
+        lifecycle.advance(SidecarState.SHUTTING_DOWN)
+        bound.sock.close()
+        lifecycle.advance(SidecarState.STOPPED)
+
+    return 0

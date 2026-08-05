@@ -1,0 +1,145 @@
+"""The only sanctioned way to run a child process.
+
+Implements ADR-001 section 6.3. Direct use of :mod:`subprocess` elsewhere is
+banned by lint rule (``TID251`` in ``pyproject.toml``) because a single
+forgotten ``env=`` argument reopens the escalation path this module exists to
+close - and that omission is invisible in review, since the code works.
+
+Child process contract (R4)
+---------------------------
+Everything Saivio spawns - scanners today, transcribers and automation later -
+runs under these terms. They are guarantees a child may rely on, and limits it
+cannot exceed.
+
+**Environment.** Constructed from ``CHILD_ENV_GRANTS``, never inherited. A
+child receives no credential, no proxy configuration, and no variable added to
+the sidecar after this list was written. Additional values must be passed
+explicitly via ``extra_env`` and are rejected if they collide with the
+denylist. A child needing a variable that is absent is a request to amend the
+grants table with a justification, not to widen inheritance.
+
+**Working directory.** Mandatory and explicit. There is no default, because a
+default would be the sidecar's own directory, and a scanner whose relative
+paths resolve against our source tree is a bug waiting to be reported as a
+finding. Callers pass the narrowest directory that suffices.
+
+**Timeout.** Mandatory, defaulting to ``DEFAULT_TIMEOUT_SECONDS``. "No limit"
+cannot be expressed. A hung child must not be able to wedge the sidecar, and a
+scanner that has stopped making progress is not producing a verdict worth
+waiting for.
+
+**stdout / stderr.** Both captured in full, decoded as text, never streamed to
+the sidecar's own streams - the sidecar's stdout carries the readiness
+handshake, and a child writing to it would corrupt the protocol. Output is
+returned to the caller and is *untrusted data*: it originates from a program
+processing hostile input and must be parsed defensively, never evaluated,
+never interpolated into a shell command, and never logged verbatim without
+consideration for secrets it may echo.
+
+**Exit codes.** Returned unmodified as ``ChildResult.returncode``. Zero means
+the child completed; it does *not* mean the scan was clean. ``succeeded`` is
+the conjunction of a zero exit and no timeout, and callers must treat every
+other outcome as *inconclusive* rather than as an absence of findings (R1).
+Timeout is reported as ``timed_out=True`` with ``returncode=-1``, as data
+rather than as an exception, because an exception is easier to swallow than a
+field is to ignore.
+
+**No shell, ever.** ``shell=False`` is not configurable. Argument lists are
+never handed to a command interpreter, so quoting and metacharacters in a
+scanned filename cannot become command injection.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from saivio_core.security.environment import build_child_environment
+
+__all__ = ["ChildResult", "run_child"]
+
+#: Default ceiling for a child process. Scanners that legitimately need longer
+#: pass an explicit value; the point is that "no limit" is never the default.
+DEFAULT_TIMEOUT_SECONDS = 120.0
+
+
+@dataclass(frozen=True, slots=True)
+class ChildResult:
+    """Outcome of a child process run.
+
+    ``timed_out`` is carried explicitly rather than signalled by an exception
+    so that callers handle it as an ordinary outcome. A timed-out scan is
+    *inconclusive*, never *clean* (R1), and an exception is easier to swallow
+    than a field is to ignore.
+    """
+
+    argv: tuple[str, ...]
+    returncode: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+
+    @property
+    def succeeded(self) -> bool:
+        return self.returncode == 0 and not self.timed_out
+
+
+def run_child(
+    argv: Sequence[str],
+    *,
+    cwd: Path,
+    extra_env: Mapping[str, str] | None = None,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    stdin_data: str | None = None,
+) -> ChildResult:
+    """Run ``argv`` with a sanitised environment and return its result.
+
+    ``argv`` must be a non-empty sequence of arguments. A string is rejected:
+    passing one would be interpreted character by character on POSIX, and would
+    invite the caller to build a command line by concatenation.
+    """
+    if isinstance(argv, str) or not argv:
+        raise ValueError("argv must be a non-empty sequence of arguments, not a string.")
+
+    env = build_child_environment(extra=extra_env)
+
+    try:
+        completed = subprocess.run(  # noqa: S603 - argv is a list; shell is never used
+            list(argv),
+            cwd=str(cwd),
+            env=env,
+            input=stdin_data,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=False,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as expired:
+        return ChildResult(
+            argv=tuple(argv),
+            returncode=-1,
+            stdout=_as_text(expired.stdout),
+            stderr=_as_text(expired.stderr),
+            timed_out=True,
+        )
+
+    return ChildResult(
+        argv=tuple(argv),
+        returncode=completed.returncode,
+        stdout=completed.stdout or "",
+        stderr=completed.stderr or "",
+        timed_out=False,
+    )
+
+
+def _as_text(value: str | bytes | None) -> str:
+    """TimeoutExpired may carry bytes even in text mode, depending on when the
+    timeout fired. Normalise rather than let the type leak to callers."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
