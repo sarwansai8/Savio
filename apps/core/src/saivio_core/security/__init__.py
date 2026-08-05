@@ -16,6 +16,7 @@ from saivio_core.security.environment import (
 )
 from saivio_core.security.process import ChildResult, run_child
 from saivio_core.security.token import (
+    SecretSink,
     SecurityBootstrapError,
     SessionToken,
     TokenFormatError,
@@ -29,6 +30,7 @@ __all__ = [
     "CHILD_ENV_ALLOWLIST",
     "ChildEnvironmentError",
     "ChildResult",
+    "SecretSink",
     "SecurityBootstrapError",
     "SessionToken",
     "TokenFormatError",

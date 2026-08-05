@@ -42,9 +42,18 @@ would be reachable.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import Enum
 
-__all__ = ["Lifecycle", "LifecycleError", "SidecarState"]
+__all__ = ["Lifecycle", "LifecycleError", "SidecarState", "TransitionObserver"]
+
+#: Notified after a transition is permitted and applied, with ``(from, to)``.
+#:
+#: A callback rather than a journal parameter: this module enforces an ordering
+#: and has no business knowing what telemetry looks like. It also means the
+#: observer sees only *legal* transitions - a refused one raises before the
+#: observer runs, so nothing can report a window that never opened.
+TransitionObserver = Callable[["SidecarState", "SidecarState"], None]
 
 
 class SidecarState(Enum):
@@ -95,10 +104,11 @@ class LifecycleError(RuntimeError):
 class Lifecycle:
     """Tracks and enforces sidecar startup and shutdown ordering."""
 
-    __slots__ = ("_state",)
+    __slots__ = ("_observer", "_state")
 
-    def __init__(self) -> None:
+    def __init__(self, *, observer: TransitionObserver | None = None) -> None:
         self._state = SidecarState.BOOT
+        self._observer = observer
 
     @property
     def state(self) -> SidecarState:
@@ -109,13 +119,22 @@ class Lifecycle:
         return self._state in _SERVING_STATES
 
     def advance(self, to: SidecarState) -> None:
-        """Move to ``to``, or raise if that transition is not permitted."""
+        """Move to ``to``, or raise if that transition is not permitted.
+
+        The observer is called after the state has changed, and its exceptions
+        are not caught: an observer that cannot record a transition has failed
+        at the one job that makes startup auditable, and startup aborting is the
+        fail-closed outcome. ``Journal`` never raises, which is why it is a safe
+        observer.
+        """
         if to not in _TRANSITIONS[self._state]:
             raise LifecycleError(
                 f"Illegal transition {self._state.value} -> {to.value}. "
                 f"Permitted: {sorted(s.value for s in _TRANSITIONS[self._state])}."
             )
-        self._state = to
+        previous, self._state = self._state, to
+        if self._observer is not None:
+            self._observer(previous, to)
 
     def require(self, state: SidecarState) -> None:
         """Assert the current state, for callers that must not proceed early.

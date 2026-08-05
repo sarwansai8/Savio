@@ -171,9 +171,14 @@ def test_denial_body_contains_no_credential() -> None:
 
 
 def test_every_route_the_app_serves_is_declared() -> None:
+    """Adding a route without declaring it breaks this test, which is the
+    point - it did exactly that when /v1/confirm was added in Step 6."""
+    from saivio_core.gateway.app import CONFIRM_CAPABILITY
+
     app = _build()
     registry = CapabilityRegistry()
     registry.declare("GET", "/v1/ping", PING_CAPABILITY)
+    registry.declare("POST", "/v1/confirm", CONFIRM_CAPABILITY)
     registry.validate_complete(declared_routes(app))  # type: ignore[arg-type]
 
 

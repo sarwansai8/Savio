@@ -3,6 +3,23 @@
 The whole point of this module is the sequence. Each step advances the
 lifecycle, so an accidental reordering during a future refactor raises rather
 than quietly opening a window in which an unauthenticated listener exists.
+
+Stream contract for whoever spawns this process
+----------------------------------------------
+**stdout is protocol.** It carries exactly one line, ``SAIVIO_READY port=N``.
+Nothing else is ever written there.
+
+**stderr is telemetry, and the parent MUST drain it.** As of C2 the sidecar
+writes JSON lines to stderr. If the parent captures stderr as a pipe and never
+reads it, the OS buffer fills - 4 KB for a Windows anonymous pipe, roughly twenty
+lines - and the next write *blocks* rather than raising. It would block while the
+journal lock is held, stalling every request on the loop.
+
+Emission is sampled (see ``gateway.app._should_emit``) so that unauthenticated
+request volume cannot drive that on its own, but sampling bounds the rate, not
+the total. A long-lived sidecar whose stderr is never read will still eventually
+fill the pipe. Draining it - or redirecting it to a file or to the parent's own
+stderr - is a requirement on the parent, not an optimisation.
 """
 
 from __future__ import annotations
@@ -13,6 +30,7 @@ from typing import TextIO
 import uvicorn
 
 from saivio_core.gateway import RejectionCounter, bind_loopback, create_app, format_ready_line
+from saivio_core.observability import Journal
 from saivio_core.runtime.lifecycle import Lifecycle, SidecarState
 from saivio_core.runtime.supervision import watch_for_parent_exit
 from saivio_core.security import bootstrap_session_token
@@ -20,7 +38,7 @@ from saivio_core.security import bootstrap_session_token
 __all__ = ["run_sidecar"]
 
 
-def run_sidecar(*, ready_stream: TextIO | None = None) -> int:
+def run_sidecar(*, ready_stream: TextIO | None = None, journal: Journal | None = None) -> int:
     """Start the sidecar and serve until the parent goes away.
 
     Returns a process exit code. Failures during startup are reported as a
@@ -28,11 +46,23 @@ def run_sidecar(*, ready_stream: TextIO | None = None) -> int:
     readiness handshake and a traceback there could be misparsed by the shell.
     """
     out = ready_stream if ready_stream is not None else sys.stdout
-    lifecycle = Lifecycle()
+    # Defaults to stderr. stdout is the handshake channel (ADR-001 §5.2), so a
+    # journal writing there would corrupt the protocol.
+    telemetry = journal if journal is not None else Journal()
+
+    def _observe(previous: SidecarState, current: SidecarState) -> None:
+        telemetry.info("lifecycle.transition", **{"from": previous.value, "to": current.value})
+
+    lifecycle = Lifecycle(observer=_observe)
 
     # 1. Credential first. Without it there is nothing to install, so there is
     #    no point binding anything.
     token = bootstrap_session_token()
+    # Registered before anything else can log: from here on, any field whose
+    # value contains the session secret is redacted regardless of the field's
+    # name. This is the load-bearing half of R8 - the key denylist only knows
+    # the names someone thought of.
+    token.protect_in(telemetry.secrets)
     lifecycle.advance(SidecarState.TOKEN_LOADED)
 
     # 2. bootstrap_session_token scrubs as part of loading; recording the state
@@ -48,6 +78,7 @@ def run_sidecar(*, ready_stream: TextIO | None = None) -> int:
         token=token,
         authority=lambda: bound_authority.get("value"),
         rejections=counter,
+        journal=telemetry,
     )
     lifecycle.advance(SidecarState.MIDDLEWARE_INSTALLED)
 

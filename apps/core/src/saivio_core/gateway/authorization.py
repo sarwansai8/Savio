@@ -18,14 +18,27 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import anyio.to_thread
+
+from saivio_core.audit import AuditLog, AuditWriteError
 from saivio_core.authz import (
     CALLER_HEADER,
+    CallerClass,
+    Capability,
     CapabilityRegistry,
+    ConfirmationStore,
+    DenialReason,
     GrantStore,
+    RiskTier,
     UndeclaredCapabilityError,
     authorize,
     parse_caller,
 )
+from saivio_core.observability import Journal, NullJournal
+
+#: Header carrying the target of the requested operation, so a confirmation can
+#: be bound to it. Absent for operations that act on nothing in particular.
+TARGET_HEADER = b"x-saivio-target"
 
 __all__ = ["AuthorizationMiddleware"]
 
@@ -44,10 +57,16 @@ class AuthorizationMiddleware:
         *,
         registry: CapabilityRegistry,
         grants: GrantStore,
+        confirmations: ConfirmationStore | None = None,
+        audit: AuditLog | None = None,
+        journal: Journal | None = None,
     ) -> None:
         self._app = app
         self._registry = registry
         self._grants = grants
+        self._confirmations = confirmations
+        self._audit = audit
+        self._journal = journal if journal is not None else NullJournal()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -70,19 +89,147 @@ class AuthorizationMiddleware:
         decision = authorize(capability, caller=caller, grants=self._grants)
 
         if not decision.allowed:
-            await _deny(
-                send,
-                403,
-                {
-                    "error": "forbidden",
-                    "reason": decision.reason.value if decision.reason else "denied",
-                    "capability": capability.id,
-                    "disclosure": decision.disclosure,
-                },
+            reason = decision.reason.value if decision.reason else "denied"
+            payload: dict[str, object] = {
+                "error": "forbidden",
+                "reason": reason,
+                "capability": capability.id,
+                "disclosure": decision.disclosure,
+            }
+
+            # A refusal that only says "confirm this" leaves the caller nothing
+            # to confirm *with*. Issuing the token alongside the denial is what
+            # makes the prompt actionable - and it is still a denial: nothing
+            # has been authorised, and the token is useless until a human
+            # approves on screen.
+            if (
+                decision.reason is DenialReason.CONFIRMATION_REQUIRED
+                and self._confirmations is not None
+            ):
+                token = self._confirmations.issue(
+                    capability_id=capability.id,
+                    target=_header(scope, TARGET_HEADER) or capability.id,
+                    caller_class=caller,
+                )
+                payload["confirmation"] = {
+                    "token": token.token_id,
+                    "nonce": token.nonce,
+                    "target": token.normalized_target,
+                    "expires_at": token.expires_at.isoformat(),
+                }
+
+            await self._record(
+                capability,
+                caller,
+                target=_header(scope, TARGET_HEADER),
+                event="intent",
+                decision="denied",
+                reason=reason,
+                required=False,
             )
+            self._journal.info(
+                "authz.denied",
+                capability=capability.id,
+                caller=caller.value,
+                tier=capability.tier.name.lower(),
+                reason=reason,
+            )
+            await _deny(send, 403, payload)
             return
 
-        await self._app(scope, receive, send)
+        # ADR-002 §4.3 step 8: the intent record is durable before the operation
+        # runs. For a mutating capability a failed write refuses the request -
+        # an action with no record of it is the case the rule exists to prevent.
+        target = _header(scope, TARGET_HEADER)
+        try:
+            await self._record(
+                capability,
+                caller,
+                target=target,
+                event="intent",
+                decision="allowed",
+                required=capability.tier is RiskTier.MUTATING,
+            )
+        except AuditWriteError:
+            # The one case where telemetry is the *only* record: the audit write
+            # that would have recorded this failed, so if this line is missing
+            # too the refusal leaves no trace at all.
+            self._journal.error(
+                "audit.write_failed",
+                capability=capability.id,
+                tier=capability.tier.name.lower(),
+                consequence="operation_refused",
+            )
+            await _deny(send, 503, {"error": "audit_unavailable"})
+            return
+
+        try:
+            await self._app(scope, receive, send)
+        except BaseException as error:
+            await self._record(
+                capability,
+                caller,
+                target=target,
+                event="outcome",
+                decision="allowed",
+                outcome="failed",
+                reason=type(error).__name__,
+                required=False,
+            )
+            raise
+
+        await self._record(
+            capability,
+            caller,
+            target=target,
+            event="outcome",
+            decision="allowed",
+            outcome="succeeded",
+            required=False,
+        )
+
+    async def _record(
+        self,
+        capability: Capability,
+        caller: CallerClass,
+        *,
+        event: str,
+        decision: str,
+        target: str | None,
+        required: bool,
+        outcome: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Append one audit record, off the event loop.
+
+        ``fsync`` blocks. Calling it inline would stall every other request on
+        this loop for the duration of a disk sync, so the write runs on a worker
+        thread. ``AuditLog`` serialises appends internally, so concurrent
+        offloaded writes still produce one chain.
+
+        ``required=False`` swallows write failures: for a non-mutating operation
+        ADR-002 §7 does not refuse, and an outcome record that cannot be written
+        must not turn a completed read into an error the caller sees.
+        """
+        if self._audit is None:
+            return
+        try:
+            await anyio.to_thread.run_sync(
+                lambda: self._audit.append(  # type: ignore[union-attr]
+                    event=event,  # type: ignore[arg-type]
+                    caller=caller.value,
+                    capability=capability.id,
+                    tier=capability.tier.name.lower(),
+                    egress=capability.egress.name.lower(),
+                    target=target,
+                    decision=decision,
+                    reason=reason,
+                    outcome=outcome,
+                )
+            )
+        except AuditWriteError:
+            if required:
+                raise
 
 
 def _header(scope: Scope, name: bytes) -> str | None:

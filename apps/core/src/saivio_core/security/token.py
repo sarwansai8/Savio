@@ -47,8 +47,10 @@ import math
 import secrets
 import string
 from collections.abc import Mapping
+from typing import Protocol
 
 __all__ = [
+    "SecretSink",
     "SecurityBootstrapError",
     "SessionToken",
     "TokenFormatError",
@@ -57,6 +59,17 @@ __all__ = [
     "generate_token",
     "load_token",
 ]
+
+
+class SecretSink(Protocol):
+    """Something that can be told a value must never be logged.
+
+    Structural, so this module does not import the observability package: a
+    security primitive should not depend on the logging layer, and inverting
+    that would make the token type harder to test than the logger.
+    """
+
+    def register(self, value: str, /) -> None: ...
 
 
 #: Environment variable carrying the per-launch credential. The shell sets it
@@ -187,6 +200,20 @@ class SessionToken:
             # authentication failure, never an exception out of the boundary.
             return False
         return hmac.compare_digest(self._secret_bytes, presented_bytes)
+
+    def protect_in(self, sink: SecretSink) -> None:
+        """Tell ``sink`` that this secret must never appear in a log line.
+
+        Push, not pull. The obvious alternative - a ``reveal()`` accessor the
+        caller passes to the registry - would reintroduce exactly the getter
+        this class exists without, and a getter added "only for logging" is
+        available to every other call site forever. Here the secret's single
+        outbound path terminates in something that can only be told to hide it.
+
+        Redaction is therefore a property of the token's construction rather
+        than of anyone remembering to redact at the call site (R8).
+        """
+        sink.register(self._secret)
 
     def __repr__(self) -> str:
         return "<SessionToken redacted>"

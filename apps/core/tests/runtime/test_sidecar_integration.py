@@ -12,6 +12,7 @@ oversized header, or a broken request line.
 
 from __future__ import annotations
 
+import json
 import socket
 import subprocess
 import sys
@@ -238,6 +239,73 @@ def test_failure_message_goes_to_stderr_not_the_handshake_stream() -> None:
     stdout, stderr = process.communicate(timeout=30)
     assert stdout.strip() == ""
     assert stderr.strip() != ""
+
+
+# --- C2: telemetry from a real child, on the right stream ------------------
+
+
+def test_telemetry_goes_to_stderr_and_the_handshake_stays_alone_on_stdout() -> None:
+    """The stream split, verified against a real process rather than a buffer.
+
+    Every unit test injects a ``StringIO``, so none of them can catch the one
+    mistake that would break the shell: a log line on stdout, where the shell
+    parses ``SAIVIO_READY`` and stops. This spawns the sidecar for real, provokes
+    a rejection, and reads both streams.
+    """
+    process = _spawn()
+    assert process.stdout is not None and process.stdin is not None
+
+    deadline = time.monotonic() + READY_TIMEOUT
+    handshake = ""
+    while time.monotonic() < deadline:
+        handshake = process.stdout.readline()
+        if parse_ready_line(handshake) is not None:
+            break
+    else:  # pragma: no cover
+        process.kill()
+        pytest.fail("sidecar never became ready")
+
+    port = parse_ready_line(handshake)
+    assert port is not None
+    Sidecar(process, port).get("/v1/ping", f"Host: 127.0.0.1:{port}")
+
+    # Closing stdin is the clean stop, so the shutdown transitions are emitted
+    # too - killing the process would prove nothing about them.
+    process.stdin.close()
+    try:
+        process.wait(timeout=15)
+    except subprocess.TimeoutExpired:  # pragma: no cover
+        process.kill()
+        pytest.fail("sidecar outlived its parent")
+    # Read after exit rather than via communicate(), which re-flushes the stdin
+    # we just closed. Safe here only because the volume is small; a long-running
+    # sidecar needs its stderr drained or the pipe buffer fills and it blocks.
+    assert process.stderr is not None
+    stderr = process.stderr.read()
+
+    events = [json.loads(line) for line in stderr.splitlines() if line.startswith("{")]
+    names = [item["event"] for item in events]
+
+    assert "lifecycle.transition" in names
+    assert "boundary.rejected" in names
+
+    states = [item["to"] for item in events if item["event"] == "lifecycle.transition"]
+    assert states[:4] == [
+        "token_loaded",
+        "environment_scrubbed",
+        "middleware_installed",
+        "socket_bound",
+    ]
+    assert "serving" in states
+
+    rejections = [item for item in events if item["event"] == "boundary.rejected"]
+    assert rejections[0]["reason"] == "bad_credential"
+
+    # The credential was registered as a secret before the first line was
+    # written, so it cannot appear even if some future field carries it.
+    assert SECRET not in stderr
+    # stdout carried the handshake and nothing else.
+    assert handshake.startswith("SAIVIO_READY")
 
 
 # --- A6/A7: the sidecar cannot outlive its supervisor ----------------------

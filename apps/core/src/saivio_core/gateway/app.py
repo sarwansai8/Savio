@@ -12,24 +12,39 @@ descriptors, permission evaluation, confirmation, and audit are Steps 5-7.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
+from pydantic import BaseModel, Field
 
 from saivio_core import __version__
+from saivio_core.audit import AuditLog
 from saivio_core.authz import (
     Capability,
     CapabilityRegistry,
+    ConfirmationError,
+    ConfirmationStore,
     EgressClass,
     GrantStore,
     RiskTier,
+    parse_caller,
 )
+from saivio_core.authz.caller import CALLER_HEADER
+from saivio_core.authz.confirmation import AlreadyUsedError, WrongCallerError
 from saivio_core.gateway.authorization import AuthorizationMiddleware
 from saivio_core.gateway.boundary import BoundaryMiddleware, RejectionReason
+from saivio_core.observability import Journal, NullJournal
 from saivio_core.security import SessionToken
 
-__all__ = ["PING_CAPABILITY", "RejectionCounter", "create_app"]
+__all__ = [
+    "EAGER_REJECTION_LINES",
+    "PING_CAPABILITY",
+    "REJECTION_SAMPLE_INTERVAL",
+    "RejectionCounter",
+    "create_app",
+]
 
 #: The only capability that exists so far. Read-only, no egress, and it still
 #: has to declare itself - the registry check is not waived for trivia.
@@ -39,6 +54,60 @@ PING_CAPABILITY = Capability(
     egress=EgressClass.NONE,
     disclosure="Check that the Saivio background service is responding.",
 )
+
+#: Confirming is itself a route, so it declares a capability like any other.
+#: Read-only because confirming does not itself change anything - it spends a
+#: token. The restriction that matters is enforced in the store, which refuses
+#: any caller outside CONFIRMING_CALLERS; a tier alone could not express
+#: "everyone except voice".
+CONFIRM_CAPABILITY = Capability(
+    id="system.confirm",
+    tier=RiskTier.READ_ONLY,
+    egress=EgressClass.NONE,
+    disclosure="Approve an action you were just asked about on screen.",
+)
+
+
+class ConfirmRequest(BaseModel):
+    """Body of ``POST /v1/confirm``."""
+
+    token: str = Field(min_length=1, max_length=512)
+    nonce: str = Field(min_length=1, max_length=512)
+    capability: str = Field(min_length=1, max_length=256)
+    target: str = Field(min_length=1, max_length=4096)
+    confirmation: str = Field(min_length=1, max_length=32)
+
+
+#: Rejections logged in full before sampling begins, per category.
+EAGER_REJECTION_LINES = 10
+
+#: Once past the eager window, one line per this many rejections in a category.
+REJECTION_SAMPLE_INTERVAL = 100
+
+
+def _should_emit(count: int) -> bool:
+    """Whether the ``count``-th rejection in its category gets a log line.
+
+    Rejection logging is reachable *without a credential* - a bad token is
+    rejected and logged before authentication succeeds - so one line per
+    rejection makes unauthenticated request volume into unbounded writes on the
+    sidecar's stderr. If the shell is not draining that pipe, the OS buffer
+    fills (4 KB on Windows anonymous pipes, roughly twenty lines) and the next
+    write *blocks* rather than raising. It would block while holding the
+    journal's lock, stalling every request: a local denial of service needing no
+    credential at all.
+
+    That is a different case from the abuse D3 (rate limiting) was retired over,
+    which required a token holder and is out of scope by ADR-001 §6.2. This one
+    does not, so it is not covered by that reasoning.
+
+    Sampling loses no information §5.3 asks for. The clause requires "category
+    and counter", and both fields are still exact on every line that is emitted:
+    the hundredth line reports ``count=100``, so volume is visible without one
+    line per event. The first ten are emitted in full because the difference
+    between one probe and ten is the part a reader acts on.
+    """
+    return count <= EAGER_REJECTION_LINES or count % REJECTION_SAMPLE_INTERVAL == 0
 
 
 class RejectionCounter:
@@ -90,11 +159,16 @@ def create_app(
     rejections: RejectionCounter | None = None,
     registry: CapabilityRegistry | None = None,
     grants: GrantStore | None = None,
+    confirmations: ConfirmationStore | None = None,
+    audit: AuditLog | None = None,
+    journal: Journal | None = None,
 ) -> FastAPI:
     """Build the ASGI application with the boundary already in front of it."""
     counter = rejections if rejections is not None else RejectionCounter()
     capabilities = registry if registry is not None else CapabilityRegistry()
     grant_store = grants if grants is not None else GrantStore()
+    confirmation_store = confirmations if confirmations is not None else ConfirmationStore()
+    telemetry = journal if journal is not None else NullJournal()
 
     app = FastAPI(
         title="Saivio sidecar",
@@ -117,7 +191,51 @@ def create_app(
         """
         return {"status": "ok", "version": __version__}
 
+    @app.post("/v1/confirm")
+    async def confirm(body: ConfirmRequest, request: Request) -> Response:
+        """Spend a confirmation token issued for a mutating operation.
+
+        Returns 409 on replay, 403 when the caller may not confirm, and 400 for
+        every other failure - deliberately one status for unknown, expired, and
+        mismatched, so that probing cannot distinguish "wrong token" from "no
+        such token".
+        """
+        if body.confirmation != "approve":
+            return _json(400, {"error": "not_approved"})
+
+        caller = parse_caller(request.headers.get(CALLER_HEADER))
+        try:
+            token = confirmation_store.consume(
+                token_id=body.token,
+                nonce=body.nonce,
+                capability_id=body.capability,
+                target=body.target,
+                confirming_caller=caller,
+            )
+        except AlreadyUsedError:
+            return _json(409, {"error": "already_used"})
+        except WrongCallerError:
+            # The one case worth distinguishing: the caller needs to know that
+            # retrying by voice will never work, however many times it asks.
+            return _json(403, {"error": "caller_may_not_confirm"})
+        except ConfirmationError:
+            return _json(400, {"error": "confirmation_refused"})
+
+        # Execution of the confirmed action is NOT wired here. No mutating
+        # capability exists yet, so an executor would be untested scaffolding
+        # for a call site that does not exist. Recorded as D4 in STATUS.md.
+        return _json(
+            200,
+            {
+                "status": "confirmed",
+                "capability": token.capability_id,
+                "target": token.normalized_target,
+                "executed": False,
+            },
+        )
+
     capabilities.declare("GET", "/v1/ping", PING_CAPABILITY)
+    capabilities.declare("POST", "/v1/confirm", CONFIRM_CAPABILITY)
 
     # Startup invariant: every declared route must carry a capability. This
     # runs before the app is returned, so a route added without one fails the
@@ -141,14 +259,40 @@ def create_app(
         AuthorizationMiddleware,
         registry=capabilities,
         grants=grant_store,
+        confirmations=confirmation_store,
+        audit=audit,
+        journal=telemetry,
     )
+
+    def _on_reject(reason: str) -> None:
+        # ADR-001 §5.3: category and counter only. The supplied host, origin, or
+        # credential is attacker-controlled and never travels into telemetry.
+        counter.record(reason)
+        count = counter.count(reason)
+        if _should_emit(count):
+            telemetry.warning(
+                "boundary.rejected",
+                reason=reason,
+                count=count,
+                total=counter.total,
+            )
+
     app.add_middleware(
         BoundaryMiddleware,
         token=token,
         authority=authority,
-        on_reject=counter.record,
+        on_reject=_on_reject,
     )
     return app
+
+
+def _json(status: int, payload: dict[str, object]) -> Response:
+    """JSON response built explicitly, so no middleware can add CORS headers."""
+    return Response(
+        content=json.dumps(payload),
+        status_code=status,
+        media_type="application/json",
+    )
 
 
 def declared_routes(app: FastAPI) -> list[tuple[str, str]]:

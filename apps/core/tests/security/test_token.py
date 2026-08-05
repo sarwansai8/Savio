@@ -149,10 +149,38 @@ def test_traceback_does_not_leak_the_secret() -> None:
 
 
 def test_token_has_no_public_accessor() -> None:
-    """The sidecar never needs to read the value back, so no getter exists."""
+    """The sidecar never needs to read the value back, so no getter exists.
+
+    The surface is asserted exhaustively rather than by absence of a name like
+    ``reveal``: a getter added later would arrive under whatever name its author
+    chose, and only an exact set catches that. ``protect_in`` is a *push* - it
+    hands the secret to a sink that can only be told to hide it - which is why
+    it is on this list and a getter would not be.
+    """
     token = SessionToken(VALID)
-    public = [name for name in dir(token) if not name.startswith("_")]
-    assert public == ["verify"]
+    public = {name for name in dir(token) if not name.startswith("_")}
+    assert public == {"verify", "protect_in"}
+
+
+def test_no_public_member_returns_the_secret() -> None:
+    """The stronger form of the rule above: whatever the surface is called,
+    nothing on it hands the value back to the caller."""
+    token = SessionToken(VALID)
+    for name in (n for n in dir(token) if not n.startswith("_")):
+        member = getattr(token, name)
+        assert VALID not in repr(member)
+    assert token.verify(VALID) is True  # returns a bool, not the value
+    # ``protect_in`` returns None by signature, which mypy enforces; what needs
+    # asserting is that the value it pushes is the real secret and goes nowhere
+    # else. The sink below checks that.
+    token.protect_in(_Sink())
+
+
+class _Sink:
+    """Accepts the secret and discards it - the only permitted destination."""
+
+    def register(self, value: str, /) -> None:
+        assert value == VALID
 
 
 def test_equality_is_refused() -> None:
