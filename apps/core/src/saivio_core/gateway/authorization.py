@@ -34,13 +34,14 @@ from saivio_core.authz import (
     authorize,
     parse_caller,
 )
+from saivio_core.gateway.target import TARGET_HEADER, TargetEncodingError, decode_target
 from saivio_core.observability import Journal, NullJournal
 
-#: Header carrying the target of the requested operation, so a confirmation can
-#: be bound to it. Absent for operations that act on nothing in particular.
-TARGET_HEADER = b"x-saivio-target"
+__all__ = ["TARGET_HEADER", "TARGET_SCOPE_KEY", "AuthorizationMiddleware"]
 
-__all__ = ["AuthorizationMiddleware"]
+#: Where the decoded target is published for the route to read. Namespaced so it
+#: cannot collide with an ASGI server's or Starlette's own scope keys.
+TARGET_SCOPE_KEY = "saivio.target"
 
 Scope = dict[str, Any]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -85,8 +86,31 @@ class AuthorizationMiddleware:
             await _deny(send, 404, {"error": "not_found"})
             return
 
+        # Decoded exactly once, before any consumer sees it (N2). Everything
+        # downstream - the authorization decision, the confirmation binding, the
+        # audit record, the executor - reads this one value, so they cannot
+        # disagree about what the target was.
+        try:
+            target = decode_target(_raw_header(scope, TARGET_HEADER))
+        except TargetEncodingError:
+            # 400, not 403: the request is malformed, and no authorization
+            # decision has been reached. The reason is deliberately not echoed -
+            # the message would quote caller-supplied bytes (R8).
+            self._journal.warning("target.malformed", capability=capability.id)
+            await _deny(send, 400, {"error": "malformed_target"})
+            return
+
+        # Handed to the route through the scope rather than left for it to parse
+        # again. A route that re-read the header would be a second decode site,
+        # and the two could drift; this way the executor provably acts on the
+        # same string that authorization allowed and audit recorded.
+        scope[TARGET_SCOPE_KEY] = target
+
         caller = parse_caller(_header(scope, _CALLER_HEADER_BYTES))
-        decision = authorize(capability, caller=caller, grants=self._grants)
+        # `target=` is what makes Capability.scope real (N3). Without it,
+        # `authorize` could never evaluate scope and DenialReason.OUT_OF_SCOPE
+        # was unreachable - a control that looked like one and was not.
+        decision = authorize(capability, caller=caller, grants=self._grants, target=target)
 
         if not decision.allowed:
             reason = decision.reason.value if decision.reason else "denied"
@@ -108,7 +132,7 @@ class AuthorizationMiddleware:
             ):
                 token = self._confirmations.issue(
                     capability_id=capability.id,
-                    target=_header(scope, TARGET_HEADER) or capability.id,
+                    target=target or capability.id,
                     caller_class=caller,
                 )
                 payload["confirmation"] = {
@@ -121,7 +145,7 @@ class AuthorizationMiddleware:
             await self._record(
                 capability,
                 caller,
-                target=_header(scope, TARGET_HEADER),
+                target=target,
                 event="intent",
                 decision="denied",
                 reason=reason,
@@ -140,7 +164,10 @@ class AuthorizationMiddleware:
         # ADR-002 §4.3 step 8: the intent record is durable before the operation
         # runs. For a mutating capability a failed write refuses the request -
         # an action with no record of it is the case the rule exists to prevent.
-        target = _header(scope, TARGET_HEADER)
+        #
+        # `target` was decoded once above; it is deliberately not re-read from the
+        # headers here. Decoding twice would turn a literal `%25` in a filename
+        # into `%`, which is how a percent-encoding scheme becomes a vulnerability.
         try:
             await self._record(
                 capability,
@@ -232,12 +259,29 @@ class AuthorizationMiddleware:
                 raise
 
 
-def _header(scope: Scope, name: bytes) -> str | None:
+def _raw_header(scope: Scope, name: bytes) -> bytes | None:
+    """Header bytes, undecoded.
+
+    The target header must not be decoded here. Deciding an encoding is
+    ``gateway.target``'s job, and the latin-1 shortcut below is exactly the defect
+    N2 fixed - it succeeds on every input and is wrong on some of them.
+    """
     for key, value in scope.get("headers", ()):
         if key.lower() == name:
-            decoded: str = value.decode("latin-1")
-            return decoded
+            raw: bytes = value
+            return raw
     return None
+
+
+def _header(scope: Scope, name: bytes) -> str | None:
+    """Header as latin-1.
+
+    Correct only for headers whose values are ASCII by definition -
+    ``X-Saivio-Caller`` carries one of five fixed words. Do not reach for this
+    for anything user-supplied; use ``_raw_header`` and decode deliberately.
+    """
+    raw = _raw_header(scope, name)
+    return None if raw is None else raw.decode("latin-1")
 
 
 async def _deny(send: Send, status: int, payload: dict[str, object]) -> None:

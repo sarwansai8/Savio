@@ -67,7 +67,19 @@ def authorize(
     if capability.tier > ceiling_for(caller):
         return Decision.deny(DenialReason.CALLER_CEILING, capability)
 
-    if capability.scope and target is not None and target not in capability.scope:
+    # Fail-closed on a missing target, which is a change from the original
+    # `target is not None` guard (see below). A scoped capability invoked with no
+    # target used to be *allowed*, so the restriction was bypassable by simply
+    # omitting the header - the control was optional at the caller's discretion.
+    #
+    # This was unreachable until the middleware started passing `target` (N3), so
+    # nothing had ever exercised it. The old form reads as a null-safety check and
+    # is actually a fail-open branch, which is why it survived review.
+    #
+    # A capability that declares a scope is by definition about a target. Having
+    # no target to check is not "nothing to restrict"; it is "cannot verify", and
+    # VISION.md's first principle is that those are refused.
+    if capability.scope and (target is None or target not in capability.scope):
         return Decision.deny(DenialReason.OUT_OF_SCOPE, capability)
 
     if capability.tier is not RiskTier.READ_ONLY:

@@ -243,3 +243,50 @@ Documented as an integrity aid that detects corruption and casual modification,
 | 2 | `format` carried as a record field *inside* the hashed payload — a version outside it is a downgrade vector | Sai's recommendation, hardened |
 | 3 | `chain_id` reserved, defaulting to `"default"`, inside the hashed payload so records cannot be moved between chains | Sai |
 | 4 | Durability stated as `write` → `flush` → `fsync`, each returning successfully, rather than "persisted" | Sai |
+
+---
+
+## Proposed Change Log — v2 → v3 (NOT RATIFIED)
+
+Raised by finding N2, discovered while wiring the first capability whose targets
+are real filesystem paths. **Awaiting Sai's ratification; the implementation is in
+place because the defect is a live correctness bug, but this ADR remains at v2
+until the row below is accepted.**
+
+| # | Change | Origin |
+|---|---|---|
+| 5 | `target_hash` is defined as `sha256` over the **NFC-normalised UTF-8 encoding of the decoded target**, and the transport is specified as percent-encoded UTF-8 in `X-Saivio-Target`, decoded exactly once at the boundary | N2, found by Step 9 |
+
+### Why this needed stating
+
+§4 said `target_hash` hashes "the normalised target" without pinning what bytes
+that meant, and the transport in front of it decoded header bytes as latin-1.
+Since every byte sequence decodes as *something* in latin-1, a non-ASCII path
+produced a valid-looking digest over the wrong bytes, silently. Measured:
+
+```
+sent (utf-8)      b'C:/Users/sai/\xe0\xb2\x95\xe0\xb2\xa8...'
+decoded (latin-1) 'C:/Users/sai/à²\x95à²¨...'
+round trips?      False
+```
+
+The integrity consequence is not that the log became readable — it never contains
+the path (§4) — but that **the same file produced different target hashes
+depending on how it was named**, so records about one file could not be
+correlated. For a log whose purpose is answering "what was done to this file", a
+target hash that is not stable per target defeats the format.
+
+This is the reason a hashed field still needs its input encoding specified:
+"hash the target" is not a specification, and §6.3's one-serialiser rule applies
+to the target's bytes for exactly the same reason it applies to the record's.
+
+### Scope of the change
+
+* No change to the hash domain, the chain construction, or `FIELD_ORDER`.
+* No change to any existing digest: every target previously recorded was ASCII,
+  and ASCII is unchanged under both NFC and UTF-8.
+* Verification is unaffected — it never recomputes `target_hash`, only the record
+  hash over the payload containing it.
+
+Consequently v2 logs remain valid and verifiable, which is why this is a
+clarification-plus-transport row rather than a format version bump.

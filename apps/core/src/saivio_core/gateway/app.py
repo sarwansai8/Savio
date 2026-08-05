@@ -13,8 +13,9 @@ descriptors, permission evaluation, confirmation, and audit are Steps 5-7.
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
 from pydantic import BaseModel, Field
@@ -33,7 +34,22 @@ from saivio_core.authz import (
 )
 from saivio_core.authz.caller import CALLER_HEADER
 from saivio_core.authz.confirmation import AlreadyUsedError, WrongCallerError
-from saivio_core.gateway.authorization import AuthorizationMiddleware
+from saivio_core.capabilities.registry import (
+    CapabilityContract,
+    build_dispatcher,
+    contracts,
+    declare_routes,
+)
+from saivio_core.execution import (
+    Dispatcher,
+    ExecutionRequest,
+    ExecutionResult,
+    ExecutionStatus,
+)
+from saivio_core.gateway.authorization import (
+    TARGET_SCOPE_KEY,
+    AuthorizationMiddleware,
+)
 from saivio_core.gateway.boundary import BoundaryMiddleware, RejectionReason
 from saivio_core.observability import Journal, NullJournal
 from saivio_core.security import SessionToken
@@ -162,13 +178,23 @@ def create_app(
     confirmations: ConfirmationStore | None = None,
     audit: AuditLog | None = None,
     journal: Journal | None = None,
+    dispatcher: Dispatcher | None = None,
+    capability_contracts: tuple[CapabilityContract, ...] | None = None,
 ) -> FastAPI:
-    """Build the ASGI application with the boundary already in front of it."""
+    """Build the ASGI application with the boundary already in front of it.
+
+    ``capability_contracts`` defaults to every declared contract. Overriding it is
+    for tests that need a capability the real set does not contain; production
+    passes nothing, so routes, dispatcher registrations, and capability
+    declarations all derive from one source and cannot disagree.
+    """
     counter = rejections if rejections is not None else RejectionCounter()
     capabilities = registry if registry is not None else CapabilityRegistry()
     grant_store = grants if grants is not None else GrantStore()
     confirmation_store = confirmations if confirmations is not None else ConfirmationStore()
     telemetry = journal if journal is not None else NullJournal()
+    contract_rows = capability_contracts if capability_contracts is not None else contracts()
+    execution = dispatcher if dispatcher is not None else build_dispatcher(contract_rows)
 
     app = FastAPI(
         title="Saivio sidecar",
@@ -234,8 +260,17 @@ def create_app(
             },
         )
 
+    for contract in contract_rows:
+        app.add_api_route(
+            contract.path,
+            _capability_route(contract, execution),
+            methods=[contract.method],
+            name=f"capability:{contract.capability.id}",
+        )
+
     capabilities.declare("GET", "/v1/ping", PING_CAPABILITY)
     capabilities.declare("POST", "/v1/confirm", CONFIRM_CAPABILITY)
+    declare_routes(capabilities, contract_rows)
 
     # Startup invariant: every declared route must carry a capability. This
     # runs before the app is returned, so a route added without one fails the
@@ -284,6 +319,90 @@ def create_app(
         on_reject=_on_reject,
     )
     return app
+
+
+def _capability_route(
+    contract: CapabilityContract,
+    execution: Dispatcher,
+) -> Callable[[Request], Awaitable[Response]]:
+    """Build the handler for one contract.
+
+    A factory rather than a closure over a loop variable, and rather than a bound
+    default argument. Both alternatives were wrong in different ways:
+
+    * closing over the loop variable makes every route dispatch the *last*
+      contract - a bug that yields a working application serving the wrong
+      capability;
+    * binding it as a default argument (``_contract=contract``) makes FastAPI
+      treat it as a request parameter and refuse to build the route, which is how
+      this was found.
+    """
+
+    async def route(request: Request) -> Response:
+        """Dispatch one authorised request.
+
+        The target is read from the scope, where ``AuthorizationMiddleware``
+        published it after decoding once (N2). The route deliberately never touches
+        the header: a second decode site is how a literal ``%25`` in a filename
+        becomes ``%``.
+        """
+        target = request.scope.get(TARGET_SCOPE_KEY)
+        result = await execution.dispatch(
+            ExecutionRequest(
+                capability_id=contract.capability.id,
+                target=target if isinstance(target, str) else None,
+                # The executor enforces the same deadline internally. The
+                # dispatcher's `fail_after` cancels the await, but a thread already
+                # inside a blocking read cannot be interrupted, so it needs the
+                # deadline itself in order to stop.
+                parameters={"deadline": time.monotonic() + contract.timeout},
+            )
+        )
+        return _result_response(result)
+
+    return route
+
+
+#: Execution status -> HTTP status.
+#:
+#: Declared as a table rather than an if-chain so that adding an
+#: ``ExecutionStatus`` without deciding its HTTP meaning fails the lookup below
+#: instead of silently falling through to a default. R1 is the whole point of the
+#: mapping: none of these are 200, because a caller must not be able to read an
+#: empty body as an empty result.
+_STATUS_CODES: dict[ExecutionStatus, int] = {
+    ExecutionStatus.SUCCEEDED: 200,
+    # 422, not 404: the *route* exists and the request was well-formed and
+    # authorised. What was missing is a precondition the caller can fix - a file
+    # that is not there, a permission it does not have. A 404 here would be
+    # indistinguishable from "no such capability", which is what an undeclared
+    # route returns.
+    ExecutionStatus.UNAVAILABLE: 422,
+    ExecutionStatus.TIMED_OUT: 504,
+    ExecutionStatus.FAILED: 500,
+}
+
+
+def _result_response(result: ExecutionResult) -> Response:
+    """Render an ``ExecutionResult`` without letting a failure look like a result.
+
+    ``evidence`` is present only on success. A response shape that always carried
+    an ``evidence`` key - empty on failure - is the exact confusion R1 exists to
+    prevent: "the scan found nothing" and "the scan did not happen" would be one
+    byte apart.
+    """
+    status_code = _STATUS_CODES.get(result.status, 500)
+    payload: dict[str, object] = {
+        "capability": result.capability_id,
+        "status": result.status.value,
+    }
+    if result.succeeded:
+        payload["evidence"] = result.data
+    else:
+        # Already a short category, never an exception message - the dispatcher
+        # and the executor both guarantee that (R8).
+        payload["reason"] = result.detail
+    return _json(status_code, payload)
 
 
 def _json(status: int, payload: dict[str, object]) -> Response:

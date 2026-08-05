@@ -171,15 +171,39 @@ def test_denial_body_contains_no_credential() -> None:
 
 
 def test_every_route_the_app_serves_is_declared() -> None:
-    """Adding a route without declaring it breaks this test, which is the
-    point - it did exactly that when /v1/confirm was added in Step 6."""
+    """Adding a route without declaring it breaks this test, which is the point.
+
+    It has now fired twice: when ``/v1/confirm`` arrived in Step 6, and when the
+    first capability route arrived in Step 9.
+
+    Capability routes come from ``CONTRACTS`` rather than being listed here, since
+    a hand-maintained list would need editing for every new capability and would
+    fail for the wrong reason. The two infrastructure routes *are* listed
+    literally, so this does not degrade into comparing one source against itself:
+    a route added directly to ``create_app`` appears in ``declared_routes(app)``
+    and in neither source, which is exactly the mistake being guarded.
+    """
+    from saivio_core.capabilities.registry import contracts
     from saivio_core.gateway.app import CONFIRM_CAPABILITY
 
     app = _build()
     registry = CapabilityRegistry()
     registry.declare("GET", "/v1/ping", PING_CAPABILITY)
     registry.declare("POST", "/v1/confirm", CONFIRM_CAPABILITY)
+    for contract in contracts():
+        registry.declare(contract.method, contract.path, contract.capability)
+
     registry.validate_complete(declared_routes(app))  # type: ignore[arg-type]
+
+
+def test_the_app_serves_a_route_for_every_contract() -> None:
+    """The other direction: a capability that is registered and dispatchable but
+    unreachable would pass every other test in the suite."""
+    from saivio_core.capabilities.registry import contracts
+
+    served = set(declared_routes(_build()))  # type: ignore[arg-type]
+    for contract in contracts():
+        assert (contract.method, contract.path) in served, f"{contract.capability.id} unreachable"
 
 
 def test_startup_fails_when_a_route_lacks_a_capability() -> None:
