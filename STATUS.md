@@ -469,6 +469,33 @@ The workflow engine, artifact store and capability contract are **stable**. No
 new infrastructure unless a capability proves it is needed. From here the work is
 capabilities, workflows and user experience.
 
+## The metric that matters from here
+
+Not "did we change the engine?" but **how many capabilities and workflows were
+added without changing it?** A growing number is the only real evidence the
+architecture is doing its job.
+
+Computable, so it cannot drift into a feeling. From the freeze commit onward:
+
+```bash
+# Commits that added a capability or workflow
+git log --oneline <freeze>..HEAD -- apps/core/src/saivio_core/capabilities \
+                                     apps/core/src/saivio_core/workflow/registry.py
+
+# Of those, any that also touched the frozen engine — should stay empty
+git log --oneline <freeze>..HEAD -- apps/core/src/saivio_core/workflow/engine.py \
+                                     apps/core/src/saivio_core/workflow/artifacts.py \
+                                     apps/core/src/saivio_core/workflow/aggregate.py \
+                                     apps/core/src/saivio_core/workflow/privilege.py
+```
+
+Baseline at the freeze: 4 capabilities, 2 workflows. The second command should
+return nothing until a production defect says otherwise.
+
+Note that `workflow/registry.py` is deliberately in the *first* list and not the
+second: adding a workflow is a row in a table, which is the whole point of the
+design. Editing the engine beside it is what the freeze forbids.
+
 ## ARCHITECTURE PHASE COMPLETE — 2026-08-06
 
 Frozen until production evidence says otherwise: workflow engine, stage
