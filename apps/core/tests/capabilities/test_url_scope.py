@@ -11,10 +11,14 @@ import pytest
 
 from saivio_core.capabilities.url_scope import (
     MAX_URL_LENGTH,
+    EgressLevel,
     StrippedUrl,
     UrlRefusedError,
     strip_for_egress,
 )
+
+#: One URL carrying every kind of thing a level might withhold.
+LOADED = "https://alice:hunter2@app.example.com:8443/reset?token=SEKRIT#frag"
 
 #: Real-world shapes that carry a live secret in the URL.
 SECRET_BEARING = [
@@ -35,6 +39,95 @@ def test_secrets_never_reach_the_wire(raw: str, secret: str) -> None:
     assert secret not in strip_for_egress(raw).for_egress()
 
 
+# --- the three levels ------------------------------------------------------
+
+
+def test_default_level_is_domain() -> None:
+    """Forgetting the argument must send *less* than intended, never more. A
+    default of PATH would make an omission a silent disclosure."""
+    assert strip_for_egress("https://example.com/x").level is EgressLevel.DOMAIN
+
+
+def test_domain_level_sends_only_the_host() -> None:
+    assert strip_for_egress(LOADED, EgressLevel.DOMAIN).for_egress() == "https://app.example.com"
+
+
+def test_path_level_adds_the_path_and_nothing_else() -> None:
+    stripped = strip_for_egress(LOADED, EgressLevel.PATH)
+    assert stripped.for_egress() == "https://app.example.com/reset"
+
+
+def test_full_level_includes_query_and_fragment() -> None:
+    stripped = strip_for_egress(LOADED, EgressLevel.FULL)
+    assert stripped.for_egress() == "https://app.example.com/reset?token=SEKRIT#frag"
+
+
+@pytest.mark.parametrize("level", list(EgressLevel))
+def test_userinfo_is_stripped_at_every_level(level: EgressLevel) -> None:
+    """Including FULL. A reputation service has no use for HTTP credentials, so
+    there is no level at which sending them is the right answer - it is pure leak
+    with no corresponding capability."""
+    sent = strip_for_egress(LOADED, level).for_egress()
+    assert "hunter2" not in sent
+    assert "alice" not in sent
+
+
+@pytest.mark.parametrize("level", list(EgressLevel))
+def test_port_is_stripped_at_every_level(level: EgressLevel) -> None:
+    """A non-standard port describes internal network topology when the host is
+    internal, and adds nothing a reputation service can use."""
+    assert "8443" not in strip_for_egress(LOADED, level).for_egress()
+
+
+@pytest.mark.parametrize(("raw", "secret"), SECRET_BEARING)
+@pytest.mark.parametrize("level", [EgressLevel.DOMAIN, EgressLevel.PATH])
+def test_metadata_levels_never_carry_a_secret(raw: str, secret: str, level: EgressLevel) -> None:
+    """Both levels ADR-002 §3.2 classifies as metadata must be secret-free. FULL
+    is excluded deliberately - it is CONTENT egress precisely because it is not."""
+    assert secret not in strip_for_egress(raw, level).for_egress()
+
+
+def test_query_is_not_retained_below_full_level() -> None:
+    """Not merely hidden at render time. Carrying the query on the object and
+    filtering later would leave the secret on something that reaches evidence and
+    may reach a log."""
+    for level in (EgressLevel.DOMAIN, EgressLevel.PATH):
+        stripped = strip_for_egress(LOADED, level)
+        assert "SEKRIT" not in repr(stripped)
+        assert "SEKRIT" not in str(vars(stripped) if hasattr(stripped, "__dict__") else stripped)
+
+
+def test_levels_are_ordered_by_what_they_disclose() -> None:
+    """Each level sends a superset of the one below. If this ever fails, the
+    consent story is incoherent - a 'more permissive' grant would disclose less."""
+    domain = strip_for_egress(LOADED, EgressLevel.DOMAIN).for_egress()
+    path = strip_for_egress(LOADED, EgressLevel.PATH).for_egress()
+    full = strip_for_egress(LOADED, EgressLevel.FULL).for_egress()
+    assert path.startswith(domain)
+    assert full.startswith(path)
+
+
+def test_domain_level_reports_withholding_the_path() -> None:
+    """A user asking why a known-bad page came back clean needs to know the lookup
+    never saw the page."""
+    assert strip_for_egress("https://example.com/evil.php", EgressLevel.DOMAIN).withheld_anything
+
+
+def test_domain_level_on_a_bare_host_withholds_nothing() -> None:
+    assert not strip_for_egress("https://example.com/", EgressLevel.DOMAIN).withheld_anything
+
+
+def test_full_level_still_reports_withholding_credentials() -> None:
+    """FULL means 'query and fragment included', not 'the raw string untouched'."""
+    assert strip_for_egress(LOADED, EgressLevel.FULL).withheld_anything
+
+
+def test_full_level_on_a_clean_url_withholds_nothing() -> None:
+    assert not strip_for_egress(
+        "https://example.com/page?a=1#b", EgressLevel.FULL
+    ).withheld_anything
+
+
 @pytest.mark.parametrize(("raw", "secret"), SECRET_BEARING)
 def test_secrets_are_absent_from_the_whole_object(raw: str, secret: str) -> None:
     """Not just from ``for_egress``. The object is what reaches evidence and may
@@ -44,7 +137,7 @@ def test_secrets_are_absent_from_the_whole_object(raw: str, secret: str) -> None
 
 
 def test_userinfo_is_removed_entirely() -> None:
-    stripped = strip_for_egress("https://alice:hunter2@example.com/x")
+    stripped = strip_for_egress("https://alice:hunter2@example.com/x", EgressLevel.PATH)
     assert stripped.for_egress() == "https://example.com/x"
     assert stripped.had_userinfo
 
@@ -60,7 +153,7 @@ def test_the_username_is_removed_too() -> None:
 
 def test_scheme_host_and_path_survive() -> None:
     """The reason to send more than a domain: one bad page on a legitimate host."""
-    stripped = strip_for_egress("https://example.com/wp-content/evil.php?x=1")
+    stripped = strip_for_egress("https://example.com/wp-content/evil.php?x=1", EgressLevel.PATH)
     assert stripped.for_egress() == "https://example.com/wp-content/evil.php"
 
 
@@ -75,11 +168,17 @@ def test_scheme_is_lowercased() -> None:
 
 
 def test_root_path_is_preserved() -> None:
-    assert strip_for_egress("https://example.com/").for_egress() == "https://example.com/"
+    assert (
+        strip_for_egress("https://example.com/", EgressLevel.PATH).for_egress()
+        == "https://example.com/"
+    )
 
 
 def test_missing_path_stays_missing() -> None:
-    assert strip_for_egress("https://example.com").for_egress() == "https://example.com"
+    assert (
+        strip_for_egress("https://example.com", EgressLevel.PATH).for_egress()
+        == "https://example.com"
+    )
 
 
 def test_path_case_is_preserved() -> None:
@@ -106,7 +205,7 @@ def test_ipv4_host_is_allowed() -> None:
 def test_ipv6_host_keeps_its_brackets() -> None:
     """Without brackets the result is not a valid authority and would not
     reassemble into a usable URL."""
-    stripped = strip_for_egress("http://[2001:db8::1]/x")
+    stripped = strip_for_egress("http://[2001:db8::1]/x", EgressLevel.PATH)
     assert stripped.host == "[2001:db8::1]"
     assert stripped.for_egress() == "http://[2001:db8::1]/x"
 
@@ -117,7 +216,7 @@ def test_ipv6_host_keeps_its_brackets() -> None:
 def test_port_is_dropped() -> None:
     """A non-standard port describes the user's local network topology when the
     host is internal, and adds nothing a reputation service can use."""
-    stripped = strip_for_egress("https://example.com:8443/x")
+    stripped = strip_for_egress("https://example.com:8443/x", EgressLevel.PATH)
     assert stripped.for_egress() == "https://example.com/x"
     assert stripped.had_port
 
@@ -128,17 +227,17 @@ def test_port_is_dropped() -> None:
 def test_withholding_is_reported() -> None:
     """Surfaced in evidence so a user can tell why a page they know is malicious
     came back unrated."""
-    assert strip_for_egress("https://example.com/x?y=1").withheld_anything
+    assert strip_for_egress("https://example.com/x?y=1", EgressLevel.PATH).withheld_anything
 
 
 def test_nothing_withheld_is_reported_as_such() -> None:
-    assert not strip_for_egress("https://example.com/x").withheld_anything
+    assert not strip_for_egress("https://example.com/x", EgressLevel.PATH).withheld_anything
 
 
 def test_flags_record_presence_not_content() -> None:
     """Booleans, deliberately. A field holding "what was removed" would be a field
     holding the secret."""
-    stripped = strip_for_egress("https://a:b@example.com:9/p?q=1#f")
+    stripped = strip_for_egress("https://a:b@example.com:9/p?q=1#f", EgressLevel.PATH)
     assert (
         stripped.had_query,
         stripped.had_fragment,
@@ -219,4 +318,7 @@ def test_malformed_ipv6_is_refused() -> None:
 def test_surrounding_whitespace_is_tolerated() -> None:
     """A pasted link often carries whitespace. Trimming is safe - it cannot change
     which resource is named - unlike the repairs this module refuses."""
-    assert strip_for_egress("  https://example.com/x  ").for_egress() == "https://example.com/x"
+    assert (
+        strip_for_egress("  https://example.com/x  ", EgressLevel.PATH).for_egress()
+        == "https://example.com/x"
+    )

@@ -15,10 +15,26 @@ Secrets live in real URLs constantly:
 * ``https://user:password@host/path`` — credentials in userinfo
 * ``https://example.com/doc#section-with-private-id`` — fragments carry state too
 
-So the rule is: **scheme, host, and path leave; query, fragment, userinfo, and
-port do not.** That keeps the ability to flag one malicious page on an otherwise
-legitimate host - which is the whole reason to send more than a domain - while
-removing the places secrets are actually found.
+Three levels, one rule each
+---------------------------
+======== ============================================ ================
+Level    What leaves                                  ADR-002 egress
+======== ============================================ ================
+DOMAIN   ``example.com``                              ``metadata``
+PATH     ``https://example.com/login``                ``metadata``
+FULL     the complete URL, query and fragment         ``content``
+======== ============================================ ================
+
+``DOMAIN`` is the default. Forgetting the argument must send *less* than
+intended, never more, and a default of ``PATH`` would make an omission a silent
+disclosure.
+
+**Userinfo and port are removed at every level, including FULL.** A reputation
+service has no use for HTTP credentials, so sending them is pure leak with no
+corresponding capability - there is no level at which it is the right answer. The
+port is dropped because a non-standard port describes the user's internal network
+topology when the host is internal. So ``FULL`` means "query and fragment
+included", not "the raw string untouched".
 
 The tradeoff, stated because it is real: a malicious URL that encodes its payload
 entirely in the query string is indistinguishable, after stripping, from the clean
@@ -39,12 +55,14 @@ guesswork.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
 from urllib.parse import urlsplit, urlunsplit
 
 __all__ = [
     "ALLOWED_SCHEMES",
     "MAX_URL_LENGTH",
+    "EgressLevel",
     "StrippedUrl",
     "UrlRefusedError",
     "strip_for_egress",
@@ -72,6 +90,33 @@ class UrlRefusedError(ValueError):
     """
 
 
+class EgressLevel(Enum):
+    """How much of a URL a lookup is permitted to send.
+
+    Three levels, and they must be carried by **three separate capabilities**
+    rather than one capability with a level parameter. ADR-002 grants are per
+    capability and egress is granted separately from tier, so a level parameter
+    would mean a user who granted domain lookups had implicitly granted full-URL
+    analysis - "requires explicit consent" would be unenforceable by anything
+    except the caller's good manners.
+
+    ``DOMAIN`` is the default because it is the only level that is unambiguously
+    ``metadata`` under ADR-002 §3.2 ("a hash, a domain") and the only one that
+    cannot leak a path.
+    """
+
+    #: ``example.com``. Catches phishing hosts and typosquats - most of the
+    #: real-world threat - and cannot carry a secret.
+    DOMAIN = "domain"
+    #: ``https://example.com/login``. Adds the ability to flag one malicious page
+    #: on an otherwise legitimate host. Still metadata: no query, no fragment.
+    PATH = "path"
+    #: The complete URL, query and fragment included. This is ``content`` egress,
+    #: not metadata, and it is where reset tokens and signed-URL signatures live.
+    #: Never a default; a capability declaring it must say so in its disclosure.
+    FULL = "full"
+
+
 @dataclass(frozen=True, slots=True)
 class StrippedUrl:
     """A URL split into the part that may leave and the parts that may not.
@@ -84,10 +129,16 @@ class StrippedUrl:
     scheme: str
     host: str
     path: str
+    level: EgressLevel
     had_query: bool
     had_fragment: bool
     had_userinfo: bool
     had_port: bool
+    #: Retained only at ``FULL``, and empty at every other level. Kept off
+    #: ``__repr__`` so a debug print cannot leak what the level was chosen to
+    #: protect; ``for_egress`` is the only way it reaches a caller.
+    _query: str = field(default="", repr=False)
+    _fragment: str = field(default="", repr=False)
 
     def for_egress(self) -> str:
         """Exactly the string that leaves the machine.
@@ -96,21 +147,37 @@ class StrippedUrl:
         cannot send a URL by accident. The same reasoning as ``SessionToken``'s
         redacted ``__repr__``: make the unsafe thing hard to do casually.
         """
-        return urlunsplit((self.scheme, self.host, self.path, "", ""))
+        if self.level is EgressLevel.DOMAIN:
+            return urlunsplit((self.scheme, self.host, "", "", ""))
+        if self.level is EgressLevel.PATH:
+            return urlunsplit((self.scheme, self.host, self.path, "", ""))
+        return urlunsplit((self.scheme, self.host, self.path, self._query, self._fragment))
 
     @property
     def withheld_anything(self) -> bool:
-        """Whether stripping actually removed something.
+        """Whether anything was removed at this level.
 
         Reported in evidence so a user can see that the lookup was performed on a
         reduced address - which also explains why a page they know is malicious
         might come back unrated.
         """
-        return self.had_query or self.had_fragment or self.had_userinfo or self.had_port
+        if self.level is EgressLevel.FULL:
+            # Userinfo is stripped at every level, so FULL still withholds when
+            # credentials were present.
+            return self.had_userinfo or self.had_port
+        if self.level is EgressLevel.PATH:
+            return self.had_query or self.had_fragment or self.had_userinfo or self.had_port
+        return (
+            bool(self.path.strip("/")) or self.had_query or self.had_fragment or self.had_userinfo
+        )
 
 
-def strip_for_egress(raw: str) -> StrippedUrl:
-    """Reduce ``raw`` to scheme + host + path, or refuse it."""
+def strip_for_egress(raw: str, level: EgressLevel = EgressLevel.DOMAIN) -> StrippedUrl:
+    """Reduce ``raw`` to what ``level`` permits, or refuse it.
+
+    Defaults to ``DOMAIN``. A default of anything else would mean that forgetting
+    the argument sends more than intended, and the failure would be silent.
+    """
     if not raw or not raw.strip():
         raise UrlRefusedError("empty URL")
     if len(raw) > MAX_URL_LENGTH:
@@ -153,8 +220,14 @@ def strip_for_egress(raw: str) -> StrippedUrl:
         scheme=scheme,
         host=host,
         path=parts.path,
+        level=level,
         had_query=bool(parts.query),
         had_fragment=bool(parts.fragment),
         had_userinfo=bool(parts.username or parts.password),
         had_port=had_port,
+        # Retained only where the level permits sending them. Carrying them
+        # regardless and filtering at render time would leave the secret sitting
+        # on an object that reaches evidence and may reach a log.
+        _query=parts.query if level is EgressLevel.FULL else "",
+        _fragment=parts.fragment if level is EgressLevel.FULL else "",
     )
