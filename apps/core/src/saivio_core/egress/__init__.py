@@ -17,6 +17,11 @@ from saivio_core.egress.client import (
     MAX_RESPONSE_BYTES,
     EgressClient,
 )
+from saivio_core.egress.metrics import (
+    METRIC_NAMES,
+    ProviderMetrics,
+    ProviderSnapshot,
+)
 from saivio_core.egress.provider import ProviderContract, ProviderContractError
 from saivio_core.egress.result import EgressOutcome, EgressResponse
 from saivio_core.egress.retry import (
@@ -29,6 +34,7 @@ from saivio_core.egress.retry import (
 __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
     "MAX_RESPONSE_BYTES",
+    "METRIC_NAMES",
     "RETRYABLE_SERVER_STATUSES",
     "BreakerPolicy",
     "BreakerState",
@@ -38,6 +44,8 @@ __all__ = [
     "EgressResponse",
     "ProviderContract",
     "ProviderContractError",
+    "ProviderMetrics",
+    "ProviderSnapshot",
     "RetryPolicy",
     "next_delay_seconds",
     "should_retry",

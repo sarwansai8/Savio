@@ -44,6 +44,7 @@ import httpx
 
 from saivio_core.config import CapabilitySettings
 from saivio_core.egress.breaker import CircuitBreaker
+from saivio_core.egress.metrics import ProviderMetrics
 from saivio_core.egress.result import EgressOutcome, EgressResponse
 from saivio_core.egress.retry import RetryPolicy, next_delay_seconds, should_retry
 from saivio_core.observability import Journal, NullJournal
@@ -77,7 +78,7 @@ class EgressClient:
     TLS handshake.
     """
 
-    __slots__ = ("_breaker", "_client", "_journal", "_owns_client")
+    __slots__ = ("_breaker", "_client", "_journal", "_metrics", "_owns_client")
 
     def __init__(
         self,
@@ -85,11 +86,13 @@ class EgressClient:
         client: httpx.AsyncClient | None = None,
         journal: Journal | None = None,
         breaker: CircuitBreaker | None = None,
+        metrics: ProviderMetrics | None = None,
     ) -> None:
         self._journal = journal if journal is not None else NullJournal()
         # One breaker for the process, keyed by provider inside. Constructing one
         # per client would reset every provider's health on each new client.
         self._breaker = breaker if breaker is not None else CircuitBreaker()
+        self._metrics = metrics if metrics is not None else ProviderMetrics()
         self._owns_client = client is None
         self._client = (
             client
@@ -130,6 +133,11 @@ class EgressClient:
         tb: TracebackType | None,
     ) -> None:
         await self.aclose()
+
+    @property
+    def metrics(self) -> ProviderMetrics:
+        """Operational counters. Read-only snapshots; deliberately no HTTP surface."""
+        return self._metrics
 
     async def aclose(self) -> None:
         """Close the pool, but only if we made it.
@@ -177,12 +185,17 @@ class EgressClient:
                 provider=provider,
                 state=self._breaker.state_of(provider).value,
             )
-            return EgressResponse(
+            refused = EgressResponse(
                 capability_id=capability_id,
                 outcome=EgressOutcome.CIRCUIT_OPEN,
                 provider=provider,
                 detail="circuit_open",
             )
+            # Counted like any other request. A refusal the caller never got an
+            # answer from is still a request from their side, and leaving it out
+            # would make an open circuit look like an idle provider.
+            self._metrics.record(refused)
+            return refused
 
         started_total = time.monotonic()
         response = await self._attempt(
@@ -240,12 +253,12 @@ class EgressClient:
             elif should_retry(response):
                 self._breaker.record_failure(provider)
 
-        if attempt > 1:
-            # The final response is returned as-is rather than replaced with a
-            # synthetic one: the caller should see what actually happened on the
-            # last try, with the attempt count recording how it got there.
-            return replace(response, attempts=attempt)
-        return response
+        final = replace(response, attempts=attempt) if attempt > 1 else response
+        # Recorded once per request, not once per attempt: `attempts` on the
+        # response already carries how many tries it took, so counting each
+        # attempt as a request would inflate the denominator of every rate.
+        self._metrics.record(final)
+        return final
 
     @staticmethod
     def _budget_allows(
