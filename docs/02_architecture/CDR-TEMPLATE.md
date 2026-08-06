@@ -1,0 +1,64 @@
+# Capability Decision Record — template
+
+One page, written **before** implementation. Not an ADR: a CDR records how a
+capability fits the frozen contracts, not a change to them. If answering these
+questions requires changing `workflow/`, that is an ADR, and the burden of proof
+is that the engine *cannot express* the capability.
+
+Copy this file to `docs/02_architecture/CDR-<capability-id>.md`.
+
+Keep it short. A section with no honest content should say "none" rather than be
+padded — the tiered-rigour rule (ENGINEERING.md) exists because uniform formats
+structurally induce filler.
+
+---
+
+## 1. Purpose
+What question does this answer for a user? One sentence. If it only makes sense
+inside one workflow, say so — reusable infrastructure and a helper are different
+things, and the difference should be a decision, not an accident.
+
+## 2. Consumes
+Artifacts required, or "the target". Every consumed artifact must be produced by
+a step **declared in the same workflow** — the engine will not find a producer.
+
+## 3. Produces
+Artifact names, structured. Names are the *concept*, not the vendor's mnemonic
+(`dns.ipv4`, not `dns.a`).
+
+## 4. Evidence
+Scalars only — the CQS enforces this. Declared keys must exactly match what is
+emitted, always, so a key that appears only sometimes needs a `None` default.
+
+## 5. Assessment
+**Facts, a provider verdict, or both?** A capability reporting facts has no
+`verdict` key at all. One that reports an opinion uses the closed `Verdict`
+vocabulary and attributes it to the provider. Saivio's own conclusions are never
+called verdicts (provenance rule).
+
+## 6. External dependencies
+API, database, bootstrap data, licence, credentials, new runtime packages.
+Classify: **Green** (start now) / **Yellow** (needs a credential — build the
+interface and tests first) / **Red** (blocked on Sai).
+
+## 7. Security
+- **Scoping:** what input must be refused *before* the transport, and why. The
+  Provider Standard requires unsafe-input cases; if none exist, the capability
+  probably has no scoping and that is a finding.
+- **Hostile response:** can a third party choose what comes back? Cap lengths and
+  counts; refuse control characters rather than escaping them.
+- **R8:** confirm no caller- or vendor-derived value reaches telemetry.
+
+## 8. Operational
+Refresh policy, staleness, failure modes. **The third outcome state applies here:**
+a capability can fail, succeed with fresh evidence, or succeed with *stale*
+evidence. R1 cannot catch the third — the step succeeds and is confidently
+wrong — so any cached or downloaded data must carry its own age as a fact.
+
+## 9. Tests
+Provider Standard, CQS, workflow, timeline. Plus anything specific to this
+capability's failure modes. State which are new versus inherited.
+
+## 10. Open questions
+Anything that needs Sai's ruling before code. Better here than discovered
+mid-implementation, where a design decision becomes an accident.
