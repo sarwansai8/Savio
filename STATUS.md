@@ -496,6 +496,25 @@ Note that `workflow/registry.py` is deliberately in the *first* list and not the
 second: adding a workflow is a row in a table, which is the whole point of the
 design. Editing the engine beside it is what the freeze forbids.
 
+## The six principles — the architecture phase's real deliverable
+
+Frozen contracts will be replaced eventually. These are what survive them.
+
+1. **Measure before you modify.** If a claim cannot survive measurement, fix the
+   claim, not the measurement.
+2. **A green result is a claim, not a fact.** Distrusting a pass is what caught
+   the no-op planted violation.
+3. **Every value has provenance** — provider fact, Saivio inference, or user
+   input. A value fitting none of the three probably does not belong.
+4. **Every answer has a timestamp that gives it meaning.** A capability that
+   cannot name that timestamp does not yet know what its answer means.
+5. **Executable checks are assets; they pay for themselves the first time they
+   prove you wrong.** Five did today, and each payment felt like a setback.
+6. **Capabilities collect evidence. The engine interprets evidence.** This is
+   why DNS, GeoIP and RDAP have no verdict key, why threat intel carries
+   verdicts *and* their timestamps, and why only the aggregator produces
+   Saivio's assessment. Reasoning lives in one place; collection in another.
+
 ## ARCHITECTURE PHASE COMPLETE — 2026-08-06
 
 Frozen until production evidence says otherwise: workflow engine, stage
