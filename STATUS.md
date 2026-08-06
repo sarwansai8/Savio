@@ -607,6 +607,31 @@ GeoLite2 release cadence — the project has been bitten by an unmeasured thresh
 before. Recommendation: emit the facts unconditionally, and treat any
 `freshness` label as a separate, attributed, measured classification.
 
+### Sprint 1 backlog — user questions, not components
+
+Reframed by Sai, and this is how the sprint should be planned. Each question
+names its own acceptance test; the capabilities are implementation detail behind
+it.
+
+| # | Question | Done when |
+|---|---|---|
+| 1 | **"Who owns this domain?"** | registrar, registration date, expiry, name servers, age — with a timeline |
+| 2 | **"Is this URL safe?"** | DNS + domain reputation + IP reputation + threat intel, one Saivio assessment with provenance |
+| 3 | **"What infrastructure is behind this website?"** | DNS + GeoIP + ASN + organisation + RDAP context — the first genuinely multi-capability investigation |
+| 4 | **"Has this file been seen before?"** | hash + reputation providers + first-seen/last-analysis timestamps + assessment |
+| 5 | **"What do we know about this IP?"** | reputation + GeoIP + ASN + threat intel + timeline |
+
+**KPI:** *can Saivio investigate something today that it could not yesterday?*
+Adding a capability or workflow → yes. Polishing architecture without increasing
+investigative ability → no. That is the behaviour an engine freeze is supposed to
+produce.
+
+**Deferred, and it is not a capability.** "What changed between two
+investigations?" needs persisted history, investigation snapshots, versioned
+evidence and a comparison engine. The platform answers *state now*; that question
+is *state over time*, which is a different problem and belongs in Phase 3 beside
+memory. Recorded here so it is not mistaken for one more row in the registry.
+
 ### Task triage — adopted 2026-08-06 (Sai)
 
 External dependencies stop *a task*, never *the sprint*.
