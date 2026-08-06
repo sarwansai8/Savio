@@ -56,6 +56,18 @@ evidence. R1 cannot catch the third — the step succeeds and is confidently
 wrong — so any cached or downloaded data must carry its own age as a fact.
 
 ## 8b. What becomes stale?
+
+> **Every capability must identify the timestamp that gives meaning to its answer.**
+
+`dns.resolve` → the response TTL. `geoip` → the database build date.
+`rdap.lookup` → the bootstrap map's retrieval time (routing) plus the registry's
+own dates (content). Threat intel and file reputation → the vendor's
+`last_analysis_date`. If a capability cannot name that timestamp, it does not yet
+know what its answer means.
+
+That framing beats "is it cached?" because it is grounded in the semantics of the
+data rather than the shape of the transport.
+
 List every value this capability depends on that was true when fetched and may
 not be true now — cached data, downloaded databases, bootstrap maps, mirrored
 lists — and for each, **how its age is exposed**.
@@ -91,6 +103,29 @@ remove it, and it is now age we do not control and will not see unless we ask.
 So any provider exposing an analysis timestamp (`last_analysis_date` and its
 equivalents) must carry it into evidence. A verdict without a date is an
 assertion without a time, and R1 cannot help — the lookup succeeded.
+
+### Carrying a timestamp is capability work; acting on it is not
+
+Preserving the provider's date in evidence needs no engine change and should
+happen from the first threat-intel capability onward:
+
+```json
+{"provider": "VirusTotal", "verdict": "clean",
+ "last_analysis_date": "2025-11-03T12:14:00Z"}
+```
+
+Teaching the **aggregator** to downgrade on that date is different. A new reason
+such as `only_stale_analysis_available` is a change to `aggregate.py`, which is
+frozen — and it needs a threshold nobody has measured. So the sequencing is:
+
+1. **Now:** capabilities carry the timestamps. Provenance is preserved, policy
+   stays open, nothing in the engine moves.
+2. **Later, with evidence:** if real investigations show stale verdicts causing
+   wrong answers, that is production evidence, and it clears the bar the freeze
+   sets. The threshold gets measured against how often vendors actually re-scan.
+
+Doing step 2 first would be the freeze's first breach, made for a good reason —
+which is exactly how freezes end.
 
 ## 9. Tests
 Provider Standard, CQS, workflow, timeline. Plus anything specific to this
