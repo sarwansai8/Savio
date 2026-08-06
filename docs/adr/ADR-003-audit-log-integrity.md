@@ -360,12 +360,23 @@ price, and it is the price the format tag was added to make payable.
 
 ### Open questions for ratification
 
-1. **Is a caller-influenceable value acceptable inside the hash chain?** The
-   inbound `X-Correlation-ID` is UUID-validated and replaced when unusable, so
-   the field is structurally constrained — but its *value* can be chosen by the
-   caller. Two records could deliberately be given the same id. That does not
-   weaken the chain (the digest still covers it), but it means the field cannot
-   be treated as a unique key.
+1. **Is a caller-influenceable value acceptable inside the hash chain?**
+   **Resolved by Sai, 2026-08-06: yes, on the condition that it is treated purely
+   as a tracing identifier.** The inbound `X-Correlation-ID` is UUID-validated and
+   replaced when unusable, so the field is structurally constrained — but its
+   *value* is the caller's choice, and two records can deliberately be given the
+   same id. It therefore must never be used as:
+
+   - a unique security identifier,
+   - an audit identity,
+   - an authorization token,
+   - a primary or deduplication key in storage or analytics.
+
+   If uniqueness is ever required, an internal immutable event ID is generated
+   separately and is never caller-influenced. `sequence` already serves that role
+   within a chain. This constraint is recorded in `execution/correlation.py`,
+   where a future reader will look before using the value for something it cannot
+   support.
 2. **Should it be nullable?** Not every audit record originates from a gateway
    request; a startup or shutdown record has no correlation. `null` is honest for
    those and hashes distinctly from any id.

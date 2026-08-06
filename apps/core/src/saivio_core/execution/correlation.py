@@ -25,6 +25,26 @@ Recorded as a migration, not a preference: when the floor reaches 3.14, swap
 ``uuid4`` for ``uuid7`` here and nothing else changes, because nothing else
 generates one.
 
+A tracing identifier, and nothing else
+---------------------------------------
+Ratified by Sai, 2026-08-06 (ADR-003 v4 proposal, open question 1). Because a
+caller may supply this value, two requests can deliberately carry the same one.
+It is therefore never:
+
+* a unique security identifier,
+* an audit identity,
+* an authorization token,
+* a primary or deduplication key in storage or analytics.
+
+Authorization is decided from ``CallerClass`` and the capability's tier, never
+from this value. Where uniqueness is genuinely required, generate an internal
+immutable identifier that no caller can influence - the audit chain's
+``sequence`` already does this within a chain.
+
+The failure this prevents is a quiet one: code that groups or deduplicates by
+correlation ID looks correct in every test, because tests do not supply colliding
+headers. An attacker would.
+
 An inbound identifier is caller-supplied data
 ----------------------------------------------
 The shell is authenticated by the time we read this header, so accepting its

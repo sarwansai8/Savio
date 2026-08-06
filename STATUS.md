@@ -18,7 +18,7 @@ Verified (Linux, Python 3.10):
 RUFF             All checks passed!
 RUFF FORMAT      98 files already formatted
 MYPY STRICT      Success: no issues found in 98 source files
-PYTEST           1036 passed, 3 skipped (79s)
+PYTEST           1039 passed, 3 skipped (136s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
@@ -406,6 +406,29 @@ confirming the failure names the file, then restoring it.
 A gap the tests found rather than review: a purely local capability emitted **no
 journal events at all** — only egress and refusals were reporting. That was the
 open item in ADR-004 §10 and is now closed by `capability.completed`.
+
+### Correlation IDs are a tracing value only — ratified 2026-08-06
+
+Because a caller may supply one, two requests can deliberately carry the same
+identifier. It is therefore never a unique security identifier, an audit
+identity, an authorization token, or a deduplication key. Where uniqueness is
+required, an internal value no caller can influence is generated instead; the
+audit chain's `sequence` already does this. Recorded in
+`execution/correlation.py`, where a reader looks before misusing it.
+
+### Architecture fitness rules — 4 of 4 gaps, 2 now closed
+
+| Rule | State |
+|---|---|
+| R8 — no caller/vendor value in telemetry | **enforced**, verified by planting `path=raw` in `gateway/authorization.py` |
+| Audit has one writer | **enforced**, verified by planting an `audit` import in `file_hash.py` |
+| Journal lifecycle completeness | not yet enforced |
+| Correlation across breakers and async | retries covered; breaker and offloaded paths not yet |
+
+R8's check is a name-and-shape rule, not taint analysis — stated in the test,
+because a check that pretends to be complete stops people looking. It catches
+the shape the violation actually takes: a raw value passed straight into a log
+line.
 
 ### Open — needs your ratification, not my edit
 

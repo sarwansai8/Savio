@@ -232,6 +232,147 @@ def test_the_minting_check_would_catch_a_violation() -> None:
         assert not _uuid_calls(innocent), "prose naming uuid4 was counted as a call"
 
 
+# --- R8: attacker-controlled values never reach telemetry -----------------
+
+#: Journal methods. ``Journal`` takes ``**fields: Scalar``, so the type system
+#: permits any string - which is exactly why this needs a separate check.
+LOG_METHODS = frozenset({"debug", "info", "warning", "error"})
+
+#: Identifier names that hold caller- or vendor-supplied content. Passing one of
+#: these into a log line is the realistic shape of an R8 violation: not malice,
+#: but someone adding ``path=path`` to a debug line while chasing a bug.
+TAINTED_NAMES = frozenset(
+    {
+        "target",
+        "raw_target",
+        "path",
+        "url",
+        "raw",
+        "raw_url",
+        "header",
+        "headers",
+        "body",
+        "payload",
+        "host",
+        "hostname",
+        "content",
+        "text",
+        "response_text",
+        "message",
+    }
+)
+
+#: Calls that stringify an exception. ``str(exc)`` carries whatever the exception
+#: was constructed with - an OS error quotes the full path, and an httpx error
+#: quotes the URL. ``type(exc).__name__`` is the safe form, and is what
+#: ``dispatcher.py`` already uses.
+STRINGIFIERS = frozenset({"str", "repr", "format"})
+EXCEPTION_NAMES = frozenset({"exc", "error", "err", "exception"})
+
+
+def _tainted_log_fields(path: Path) -> list[str]:
+    """Journal keyword arguments whose value is caller- or vendor-derived.
+
+    Deliberately a name-and-shape check rather than taint analysis. Real taint
+    tracking across a call graph is not something a fitness test can do honestly,
+    and a check that pretends to be complete is worse than one with a stated
+    edge: it stops people looking. What this catches is the violation that
+    actually happens - a raw value passed straight into a log line.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    offenders: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        if not isinstance(function, ast.Attribute) or function.attr not in LOG_METHODS:
+            continue
+        for keyword in node.keywords:
+            value = keyword.value
+            if isinstance(value, ast.Name) and value.id in TAINTED_NAMES:
+                offenders.append(f"{keyword.arg}={value.id}")
+            elif isinstance(value, ast.JoinedStr):
+                offenders.append(f"{keyword.arg}=f-string")
+            elif (
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+                and value.func.id in STRINGIFIERS
+                and any(
+                    isinstance(argument, ast.Name) and argument.id in EXCEPTION_NAMES
+                    for argument in value.args
+                )
+            ):
+                offenders.append(f"{keyword.arg}={ast.unparse(value)}")
+    return offenders
+
+
+def test_no_caller_supplied_value_reaches_the_journal() -> None:
+    """R8, enforced rather than reviewed.
+
+    The journal is the one artefact read *after* something has gone wrong, which
+    makes it the worst place for attacker-controlled bytes: a newline forges a
+    record, and a path turns the log into an index of the user's disk. The rule
+    is categories and counters only.
+
+    This was the last major rule held by review alone.
+    """
+    offenders: list[str] = []
+    for package in (*SUBSTRATE, "capabilities", "gateway", "runtime"):
+        for path in _modules(package):
+            for field in _tainted_log_fields(path):
+                offenders.append(f"{path.relative_to(SOURCE)}: {field}")
+    assert not offenders, (
+        f"caller- or vendor-derived values in telemetry (R8): {offenders}. "
+        "Log a category or a counter, not the value."
+    )
+
+
+def test_the_r8_check_catches_each_violation_shape() -> None:
+    """Three shapes, each planted, because a guard nobody has fired is a guess."""
+    import tempfile
+
+    shapes = {
+        "raw name": "journal.warning('x', path=path)\n",
+        "f-string": "journal.info('x', detail=f'failed for {target}')\n",
+        "stringified exception": "journal.error('x', reason=str(exc))\n",
+    }
+    for label, source in shapes.items():
+        with tempfile.TemporaryDirectory() as directory:
+            planted = Path(directory) / "violation.py"
+            planted.write_text(source, encoding="utf-8")
+            assert _tainted_log_fields(planted), f"the R8 check missed: {label}"
+
+    with tempfile.TemporaryDirectory() as directory:
+        clean = Path(directory) / "clean.py"
+        clean.write_text(
+            "journal.info('x', capability=capability_id, reason='not_found',\n"
+            "             status=result.status.value, count=count,\n"
+            "             kind=type(exc).__name__)\n",
+            encoding="utf-8",
+        )
+        assert not _tainted_log_fields(clean), "the R8 check flagged a compliant call"
+
+
+# --- the audit log has one writer -----------------------------------------
+
+
+def test_capabilities_cannot_write_to_the_audit_log() -> None:
+    """A capability that could append to the chain could append a record saying
+    it did something else.
+
+    The audit decision belongs to the gateway, which writes *before* the operation
+    proceeds (ADR-003 §7). A capability writing its own record would break that
+    ordering and put the record's content under the control of the code it is
+    supposed to be recording.
+    """
+    offenders: list[str] = []
+    for path in _modules("capabilities"):
+        for module in _imports(path):
+            if module.startswith("saivio_core.audit"):
+                offenders.append(f"{path.relative_to(SOURCE)} imports {module}")
+    assert not offenders, f"the audit log has one writer, the gateway: {offenders}"
+
+
 # --- the extensibility measurement ----------------------------------------
 
 
