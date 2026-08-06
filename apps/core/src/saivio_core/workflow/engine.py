@@ -104,9 +104,13 @@ async def run(
     """Run every step of ``workflow`` against ``target`` and assess the result."""
     outcomes: dict[str, StepOutcome] = {}
 
-    async with anyio.create_task_group() as steps:
-        for step in workflow.steps:
-            steps.start_soon(_run_step, step, target, dispatcher, context, outcomes)
+    # Stages run in order; the steps inside one stage run together. A workflow
+    # with no artifact dependencies is a single stage, so the fully-parallel case
+    # is unchanged - ordering costs nothing when nothing needs ordering.
+    for stage in workflow.stages:
+        async with anyio.create_task_group() as steps:
+            for step in stage:
+                steps.start_soon(_run_step, step, target, dispatcher, context, outcomes)
 
     # Declaration order, not completion order: the same workflow must produce the
     # same evidence ordering every run, or two identical assessments will look

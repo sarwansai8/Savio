@@ -32,6 +32,11 @@ __all__ = [
 class Step:
     """One capability invocation within a workflow.
 
+    ``consumes`` and ``produces`` name artifacts, and are used only to *order*
+    declared steps and to refuse impossible declarations. They never cause a
+    capability to be added to a workflow: see ``artifacts.py`` for why that
+    distinction is a security boundary rather than a style choice.
+
     There is deliberately no ``optional`` flag. A step marked optional would be a
     trapdoor around R1: its failure would stop making the assessment
     inconclusive, and the first time an API key expired the system would start
@@ -40,6 +45,10 @@ class Step:
     """
 
     capability_id: str
+    #: Artifacts this step needs before it can run.
+    consumes: frozenset[str] = frozenset()
+    #: Artifacts this step contributes for later steps.
+    produces: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +66,18 @@ class Workflow:
         seen = [step.capability_id for step in self.steps]
         if len(set(seen)) != len(seen):
             raise ValueError(f"Workflow {self.id!r} repeats a capability: {seen}")
+        # Ordering is validated at declaration, so a workflow that cannot run is
+        # a startup failure rather than a runtime one on a path nobody exercised.
+        from .artifacts import stages
+
+        stages(self.steps)
+
+    @property
+    def stages(self) -> tuple[tuple[Step, ...], ...]:
+        """Steps grouped into concurrently-runnable stages."""
+        from .artifacts import stages as _stages
+
+        return _stages(self.steps)
 
 
 @dataclass(frozen=True, slots=True)
