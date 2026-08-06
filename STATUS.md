@@ -425,6 +425,16 @@ audit chain's `sequence` already does this. Recorded in
 | Journal lifecycle completeness | not yet enforced |
 | Correlation across breakers and async | retries covered; breaker and offloaded paths not yet |
 
+**Verification procedure for any new guard here** (recorded in the test module's
+own docstring): plant a real violation in `src/`, *assert the plant landed*, run
+the guard, confirm the failure names the planted file, restore, confirm green.
+Step 1 exists because it already caught a false positive in itself — a string
+replace that matched nothing left the file unchanged and the suite passed. A
+no-op plant and a caught violation look identical.
+
+Windows CI now covers **3.10 and 3.12**. 3.10 is the floor *on the target
+platform*, the one cell neither Linux 3.10 nor Windows 3.12 exercises.
+
 R8's check is a name-and-shape rule, not taint analysis — stated in the test,
 because a check that pretends to be complete stops people looking. It catches
 the shape the violation actually takes: a raw value passed straight into a log

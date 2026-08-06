@@ -22,6 +22,29 @@ and the next provider would have somewhere new to leak into.
 Both are asserted by parsing imports, not by grepping text: a docstring
 mentioning a module name is not an import, and a check with false positives is one
 that gets weakened until it catches nothing.
+
+How to verify a new guard in this file
+--------------------------------------
+Every rule here is only as good as the evidence that it fires. The procedure,
+which exists because it has already caught a false positive in its own step 1:
+
+1. Plant a real violation in ``src/`` and **assert the plant landed** - a string
+   replace that silently matches nothing leaves the file unchanged.
+2. Run the guard.
+3. Confirm it fails, and that the message *names the planted file and field*
+   rather than merely failing.
+4. Restore the file.
+5. Confirm the guard passes again.
+
+Step 1 is the one that is easy to skip and the one that matters. A no-op plant
+and a caught violation produce the same green suite, so omitting it converts
+"nothing happened" into "the guard works" - which is the exact class of silent
+false confidence this file exists to prevent, one level up.
+
+Synthetic planting (parsing a string in a temporary directory) proves the
+*checker* works. Only a real plant in ``src/`` proves the *rule* is wired to the
+tree it is supposed to police. Both appear below; neither substitutes for the
+other.
 """
 
 from __future__ import annotations

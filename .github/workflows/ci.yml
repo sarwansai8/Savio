@@ -157,14 +157,29 @@ jobs:
           retention-days: 14
 
   windows-gates:
-    name: gates (Windows, py3.12)
+    name: gates (Windows, py${{ matrix.python }})
     runs-on: windows-latest
     needs: gates
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is here because it is the *floor* on the *target platform*, and
+        # that combination - oldest supported Python on the hostile OS - is where
+        # a compatibility defect is most likely to appear and least likely to be
+        # noticed anywhere else. Linux 3.10 does not cover it and Windows 3.12
+        # does not cover it; only this cell does.
+        #
+        # Windows 3.13 is deliberately omitted. The ceiling is already exercised
+        # on Linux, and a newer runtime on Windows is a smaller risk than an
+        # older one: the failures this project has actually hit (WDAC shims,
+        # synced-path locking, loop teardown, proxy env capture) are properties
+        # of the platform, not of the interpreter version.
+        python: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: apps/core/pyproject.toml
       - run: |
