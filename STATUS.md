@@ -77,6 +77,42 @@ what makes deferring it safe.
 **CI is UNVERIFIED** until it runs on GitHub. Four jobs: Ubuntu × 3.10/3.12/3.13,
 Windows gates, and a cross-platform audit fixture that closes TESTPLAN F14.
 
+## Architecture health
+
+Tracked over time. Everything marked *enforced* fails the build rather than being
+re-measured by hand.
+
+| Metric | Current | Goal | How |
+|---|---|---|---|
+| Pass rate, applicable tests | **100%** (1000/1000) | 100% | — |
+| Skipped tests | 3 | see below | platform-gated, not failures |
+| Architecture fitness runtime | 4.2s | < 10s | measured |
+| Whole suite runtime | 107s | < 120s | measured |
+| Changes outside `capabilities/` per provider | 0 | 0 | **enforced** by `test_architecture.py` |
+| Substrate never imports upward | clean | clean | **enforced** |
+| ADR index matches ADR files | consistent | consistent | **enforced** by `test_docs.py` |
+| Overview stays a map | 190 lines | < 250 | **enforced** |
+| Every capability meets the CQS | 3/3 | all | **enforced** |
+| Every provider meets the adapter standard | 2/2 | all | **enforced** |
+
+**On the pass rate: it is already 100%, and "1003/1003" would be the wrong
+target.** The three skips are platform gates, not gaps:
+
+```
+tests/audit/test_location.py       Windows layout
+tests/runtime/test_supervision.py  Windows behaviour
+tests/config/test_settings.py      empty-timeout case, covered separately
+```
+
+Two of the three would *execute* on Windows. So the skip count is not a pass-rate
+deficiency - it is a **platform coverage signal**, and it measures the same thing
+B1 does: this suite has never run on the target operating system. Chasing the
+number by deleting the guards would remove the tests that exist precisely because
+Windows behaves differently.
+
+The honest reading: **skips will drop to 1 the first time CI runs on Windows**,
+and that is the metric worth watching.
+
 ## Extensibility record
 
 The architectural KPI, measured per provider. The "outside `capabilities/`"
