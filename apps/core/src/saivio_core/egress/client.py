@@ -35,13 +35,16 @@ the seams are here; the policy is not invented yet.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from types import TracebackType
 from typing import TYPE_CHECKING
 
+import anyio
 import httpx
 
 from saivio_core.config import CapabilitySettings
 from saivio_core.egress.result import EgressOutcome, EgressResponse
+from saivio_core.egress.retry import RetryPolicy, next_delay_seconds, should_retry
 from saivio_core.observability import Journal, NullJournal
 
 if TYPE_CHECKING:
@@ -143,14 +146,103 @@ class EgressClient:
         path: str = "",
         params: Mapping[str, str] | None = None,
         provider: str | None = None,
+        retry: RetryPolicy | None = None,
     ) -> EgressResponse:
-        """Perform one outbound call, or explain why it did not happen.
+        """Perform one outbound call, retrying under ``retry`` if given.
 
         Never raises for network conditions. Every failure is an outcome, because
         a caller that has to distinguish "the lookup found nothing" from "the
         lookup did not happen" cannot do that with an exception that may or may
         not have been caught somewhere in between (R1).
+
+        Cancellation is *not* caught. ``anyio``'s cancellation arrives as
+        ``BaseException``, and swallowing it here would keep retrying a request
+        whose caller has already gone away - the failure mode that turns a
+        cancelled page load into a minute of wasted quota.
         """
+        policy = retry if retry is not None else RetryPolicy(max_attempts=1)
+        started_total = time.monotonic()
+        response = await self._attempt(
+            capability_id=capability_id,
+            settings=settings,
+            method=method,
+            path=path,
+            params=params,
+            provider=provider,
+        )
+
+        attempt = 1
+        while attempt < policy.max_attempts and should_retry(response):
+            delay = next_delay_seconds(policy, attempt + 1, _retry_after_of(response))
+            elapsed = time.monotonic() - started_total
+
+            if not self._budget_allows(policy, elapsed, delay, response.latency_ms / 1000):
+                self._journal.info(
+                    "egress.retry_abandoned",
+                    capability=capability_id,
+                    provider=provider,
+                    attempts=attempt,
+                    reason="budget_exhausted",
+                )
+                break
+
+            self._journal.info(
+                "egress.retrying",
+                capability=capability_id,
+                provider=provider,
+                attempt=attempt,
+                outcome=response.outcome.value,
+                delay_ms=round(delay * 1000, 1),
+            )
+            await anyio.sleep(delay)
+
+            attempt += 1
+            response = await self._attempt(
+                capability_id=capability_id,
+                settings=settings,
+                method=method,
+                path=path,
+                params=params,
+                provider=provider,
+            )
+
+        if attempt > 1:
+            # The final response is returned as-is rather than replaced with a
+            # synthetic one: the caller should see what actually happened on the
+            # last try, with the attempt count recording how it got there.
+            return replace(response, attempts=attempt)
+        return response
+
+    @staticmethod
+    def _budget_allows(
+        policy: RetryPolicy,
+        elapsed_seconds: float,
+        delay_seconds: float,
+        last_attempt_seconds: float,
+    ) -> bool:
+        """Whether another attempt fits in the remaining budget.
+
+        The estimate uses the previous attempt's duration, which is the only
+        evidence available about how long the next one will take. Being wrong here
+        costs one attempt that gets cancelled by the deadline - the same outcome
+        as not having a budget at all, so the check cannot make things worse.
+        """
+        if policy.total_budget_seconds is None:
+            return True
+        remaining = policy.total_budget_seconds - elapsed_seconds
+        return remaining > delay_seconds + last_attempt_seconds
+
+    async def _attempt(
+        self,
+        *,
+        capability_id: str,
+        settings: CapabilitySettings,
+        method: str,
+        path: str,
+        params: Mapping[str, str] | None,
+        provider: str | None,
+    ) -> EgressResponse:
+        """One try. Retry policy lives entirely in ``request``."""
         if not settings.available or settings.secret is None:
             # Not an error. Most users will not have configured most providers.
             return EgressResponse(
@@ -208,6 +300,8 @@ class EgressClient:
         latency = (time.monotonic() - started) * 1000
         status = response.status_code
 
+        retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+
         if status == 429:
             outcome, detail = EgressOutcome.RATE_LIMITED, "quota"
         elif status >= 500:
@@ -251,6 +345,7 @@ class EgressClient:
             provider=provider,
             body=body,
             detail=detail,
+            retry_after_seconds=retry_after,
         )
 
     def _failure(
@@ -277,3 +372,24 @@ class EgressClient:
             provider=provider,
             detail=detail,
         )
+
+
+def _retry_after_of(response: EgressResponse) -> float | None:
+    return response.retry_after_seconds
+
+
+def _parse_retry_after(raw: str | None) -> float | None:
+    """Seconds from a ``Retry-After`` header, or ``None``.
+
+    Only the delta-seconds form is honoured. The HTTP-date form exists, but
+    parsing it means trusting the provider's clock against ours, and a skewed
+    clock produces either an instant retry or a very long sleep. Ignoring it falls
+    back to computed backoff, which is bounded and ours.
+    """
+    if not raw:
+        return None
+    try:
+        seconds = float(raw.strip())
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None

@@ -106,6 +106,10 @@ class EgressResponse:
     #: Short, stable category. Never an exception message and never the response
     #: text: both can quote attacker-influenced input or echo a credential (R8).
     detail: str | None = None
+    #: The provider's own ``Retry-After``, in seconds, when it sent one. Retrying
+    #: before a provider said to is how a client earns a longer ban than the one
+    #: it was avoiding, so its instruction outranks computed backoff.
+    retry_after_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.outcome is not EgressOutcome.SUCCEEDED and self.body is not None:
