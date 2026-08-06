@@ -43,6 +43,7 @@ import anyio
 import httpx
 
 from saivio_core.config import CapabilitySettings
+from saivio_core.egress.breaker import CircuitBreaker
 from saivio_core.egress.result import EgressOutcome, EgressResponse
 from saivio_core.egress.retry import RetryPolicy, next_delay_seconds, should_retry
 from saivio_core.observability import Journal, NullJournal
@@ -76,15 +77,19 @@ class EgressClient:
     TLS handshake.
     """
 
-    __slots__ = ("_client", "_journal", "_owns_client")
+    __slots__ = ("_breaker", "_client", "_journal", "_owns_client")
 
     def __init__(
         self,
         *,
         client: httpx.AsyncClient | None = None,
         journal: Journal | None = None,
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         self._journal = journal if journal is not None else NullJournal()
+        # One breaker for the process, keyed by provider inside. Constructing one
+        # per client would reset every provider's health on each new client.
+        self._breaker = breaker if breaker is not None else CircuitBreaker()
         self._owns_client = client is None
         self._client = (
             client
@@ -161,6 +166,24 @@ class EgressClient:
         cancelled page load into a minute of wasted quota.
         """
         policy = retry if retry is not None else RetryPolicy(max_attempts=1)
+
+        # The breaker is consulted *before* retry, not inside it. Retrying against
+        # a provider already known to be failing is exactly what it exists to
+        # stop, so checking after the first attempt would defeat the purpose.
+        if provider is not None and not self._breaker.allows(provider):
+            self._journal.info(
+                "egress.circuit_open",
+                capability=capability_id,
+                provider=provider,
+                state=self._breaker.state_of(provider).value,
+            )
+            return EgressResponse(
+                capability_id=capability_id,
+                outcome=EgressOutcome.CIRCUIT_OPEN,
+                provider=provider,
+                detail="circuit_open",
+            )
+
         started_total = time.monotonic()
         response = await self._attempt(
             capability_id=capability_id,
@@ -205,6 +228,17 @@ class EgressClient:
                 params=params,
                 provider=provider,
             )
+
+        if provider is not None:
+            # Only transient failures count toward the breaker. Feeding it a 401
+            # would open the circuit on a configuration mistake and then report
+            # the provider as down, sending the user to debug a network problem
+            # they do not have. `should_retry` is the single definition of
+            # transient, so the two cannot drift.
+            if response.succeeded:
+                self._breaker.record_success(provider)
+            elif should_retry(response):
+                self._breaker.record_failure(provider)
 
         if attempt > 1:
             # The final response is returned as-is rather than replaced with a

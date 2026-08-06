@@ -44,6 +44,11 @@ class EgressOutcome(Enum):
     #: A policy check rejected the request before it left the machine. Ours, not
     #: theirs - see the module docstring.
     REFUSED = "refused"
+    #: The provider's circuit breaker is open, so nothing was sent. Distinct from
+    #: REFUSED because the two tell a user different things: REFUSED means "check
+    #: what you sent", CIRCUIT_OPEN means "this provider has been failing, wait or
+    #: use another". Same reasoning that keeps NOT_CONFIGURED out of NETWORK_ERROR.
+    CIRCUIT_OPEN = "circuit_open"
     #: Deadline reached. The provider may be alive and slow.
     TIMED_OUT = "timed_out"
     #: Could not connect, DNS failed, TLS failed. The provider is not reachable.
