@@ -199,3 +199,79 @@ def test_an_empty_artifact_does_not_silently_become_the_url() -> None:
     )
     # Falls back to the target, which the IP scoper then refuses as unparseable.
     assert _address_for(request) == "https://example.com"
+
+
+# --- the timeline ----------------------------------------------------------
+
+
+def test_the_timeline_records_a_duration_for_every_step_including_failures() -> None:
+    """ "The timeout source took 15s" is the most useful number in a slow
+    workflow, so timing only successes would hide exactly the case worth seeing.
+    """
+    import io
+
+    import anyio
+
+    from saivio_core.authz import Capability, EgressClass, RiskTier
+    from saivio_core.capabilities.adapter import Verdict
+    from saivio_core.execution import (
+        Dispatcher,
+        ExecutionContext,
+        ExecutionRequest,
+        ExecutionResult,
+    )
+    from saivio_core.observability import Journal, Level
+    from saivio_core.workflow import Workflow, evidence_of, run
+
+    # Stubs are inlined rather than imported from a sibling test module: mypy
+    # maps tests/ both as a package and as top-level files, so a cross-test
+    # import makes one file resolvable under two module names and fails the
+    # type check for a reason that has nothing to do with the code.
+    class _Slow:
+        async def run(self, request: ExecutionRequest) -> ExecutionResult:
+            await anyio.sleep(0.15)
+            return ExecutionResult.success(request.capability_id, {"verdict": Verdict.CLEAN})
+
+    class _Raising:
+        async def run(self, request: ExecutionRequest) -> ExecutionResult:
+            raise RuntimeError("provider exploded")
+
+    dispatcher = Dispatcher()
+    for name, executor in (("a", _Slow()), ("boom", _Raising())):
+        dispatcher.register(
+            Capability(
+                id=name,
+                tier=RiskTier.ACTIVE_SCAN,
+                egress=EgressClass.METADATA,
+                disclosure=f"Ask {name} about this target. Only the target is sent.",
+            ),
+            executor,
+            timeout=5.0,
+        )
+
+    workflow = Workflow(id="w", question="?", steps=(Step("a"), Step("boom")))
+    assessment = anyio.run(
+        lambda: run(
+            workflow,
+            "example.com",
+            dispatcher=dispatcher,
+            context=ExecutionContext(),
+            journal=Journal(stream=io.StringIO(), min_level=Level.DEBUG),
+        )
+    )
+    payload = evidence_of(assessment)
+    for step in payload["steps"]:
+        assert step["duration_ms"] >= 0.0
+        assert step["stage"] == 1, "independent steps share a stage"
+    slow_step = next(s for s in payload["steps"] if s["capability"] == "a")
+    assert slow_step["duration_ms"] > 50, "the slow step's time was not measured"
+
+
+def test_the_timeline_shows_which_steps_ran_concurrently() -> None:
+    """Two steps in one stage overlapped; a step in stage 2 did not. Without the
+    stage number a reader would sum the durations and get a wrong total."""
+    from saivio_core.workflow import workflow_for
+
+    plan = workflow_for("url.safety").stages
+    assert len(plan) == 2
+    assert len(plan[0]) == 2, "stage 1 should hold the two independent steps"

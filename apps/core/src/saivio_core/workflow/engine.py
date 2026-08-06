@@ -20,6 +20,7 @@ Three properties this engine guarantees, each of which is a test:
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -63,6 +64,7 @@ async def _run_step(
     context: ExecutionContext,
     into: dict[str, StepOutcome],
     artifacts: ArtifactStore,
+    stage: int,
 ) -> None:
     """Execute one step and record its outcome. Never raises.
 
@@ -71,6 +73,7 @@ async def _run_step(
     values, so this is a belt-and-braces guard against the dispatcher itself -
     and against a capability that is registered but somehow unknown.
     """
+    started = time.monotonic()
     try:
         result = await dispatcher.dispatch(
             ExecutionRequest(
@@ -91,6 +94,8 @@ async def _run_step(
             capability_id=step.capability_id,
             status=ExecutionStatus.FAILED,
             detail=type(error).__name__,
+            duration_ms=round((time.monotonic() - started) * 1000, 1),
+            stage=stage,
         )
         return
 
@@ -99,6 +104,8 @@ async def _run_step(
         status=result.status,
         verdict=_verdict_of(result),
         detail=result.detail,
+        duration_ms=round((time.monotonic() - started) * 1000, 1),
+        stage=stage,
     )
 
 
@@ -117,10 +124,12 @@ async def run(
     # Stages run in order; the steps inside one stage run together. A workflow
     # with no artifact dependencies is a single stage, so the fully-parallel case
     # is unchanged - ordering costs nothing when nothing needs ordering.
-    for stage in workflow.stages:
+    for number, stage in enumerate(workflow.stages, start=1):
         async with anyio.create_task_group() as steps:
             for step in stage:
-                steps.start_soon(_run_step, step, target, dispatcher, context, outcomes, artifacts)
+                steps.start_soon(
+                    _run_step, step, target, dispatcher, context, outcomes, artifacts, number
+                )
 
     # Declaration order, not completion order: the same workflow must produce the
     # same evidence ordering every run, or two identical assessments will look
@@ -155,6 +164,7 @@ def evidence_of(assessment: Assessment) -> Mapping[str, Any]:
         "workflow": assessment.workflow_id,
         "risk": assessment.risk.value,
         "reason": assessment.reason,
+        "stages": max((outcome.stage for outcome in assessment.outcomes), default=0),
         "sources": {
             "total": assessment.total,
             "completed": assessment.completed,
@@ -166,6 +176,13 @@ def evidence_of(assessment: Assessment) -> Mapping[str, Any]:
                 "status": outcome.status.value,
                 "verdict": outcome.verdict,
                 "reason": outcome.detail,
+                # The timeline. Durations and a stage number are counters, not
+                # content, so they are safe to surface and to log (R8). Steps
+                # sharing a stage ran concurrently: their times overlap rather
+                # than sum, which is why the stage number is here and not implied
+                # by position.
+                "duration_ms": outcome.duration_ms,
+                "stage": outcome.stage,
             }
             for outcome in assessment.outcomes
         ],

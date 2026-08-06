@@ -93,6 +93,13 @@ class StepOutcome:
     status: ExecutionStatus
     verdict: str | None = None
     detail: str | None = None
+    #: Wall-clock time this step took. Present for failures too - "the timeout
+    #: source took 15s" is the most useful number in a slow workflow, and
+    #: recording it only on success would hide exactly that case.
+    duration_ms: float = 0.0
+    #: Which stage ran it. Makes the timeline show concurrency: two steps with
+    #: the same stage ran together, and their durations overlap rather than sum.
+    stage: int = 0
 
     @property
     def completed(self) -> bool:

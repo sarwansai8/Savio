@@ -18,7 +18,7 @@ Verified (Linux, Python 3.10):
 RUFF             All checks passed!
 RUFF FORMAT      98 files already formatted
 MYPY STRICT      Success: no issues found in 98 source files
-PYTEST           1119 passed, 3 skipped (83s)
+PYTEST           1121 passed, 3 skipped (83s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
@@ -462,6 +462,21 @@ by the record's own tag), not a field append.
 My recommendation in the ADR: accept the intent, defer the cutover until a second
 format-affecting change makes the version bump worth spending. Correlation stays
 traceable through the journal meanwhile, which is not hash-chained.
+
+## ENGINE FROZEN — 2026-08-06 (Sai, as project lead)
+
+The workflow engine, artifact store and capability contract are **stable**. No
+new infrastructure unless a capability proves it is needed. From here the work is
+capabilities, workflows and user experience.
+
+What "frozen" covers: `workflow/` (engine, artifacts, privilege, aggregation),
+`capabilities/registry.py`'s contract shape, and the gateway's workflow route.
+Adding a capability or a workflow is a row, not a change to any of these.
+
+Next, in order: `geoip` (second consumer of `dns.ipv4` — validates the model),
+WHOIS, threat intelligence (first source of *conflicting* opinions, which is
+where the aggregator's precedence rules finally earn their keep), then more
+workflows, then a rule-based intent router, then optionally a local LLM.
 
 ## Phase 2 — the workflow engine (started 2026-08-06)
 
