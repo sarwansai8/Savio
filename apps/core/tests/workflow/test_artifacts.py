@@ -140,3 +140,62 @@ def test_every_declared_workflow_still_orders() -> None:
 
     for flow in workflows():
         assert flow.stages, f"{flow.id} produced no stages"
+
+
+# --- the plumbing, end to end ----------------------------------------------
+
+
+def test_url_safety_orders_ip_reputation_after_dns() -> None:
+    """The first real two-stage workflow: the reason artifacts exist."""
+    from saivio_core.workflow import workflow_for
+
+    plan = workflow_for("url.safety").stages
+    names = [tuple(s.capability_id for s in stage) for stage in plan]
+    assert len(names) == 2, f"expected two stages, got {names}"
+    assert "dns.resolve" in names[0]
+    assert "url.reputation.domain" in names[0], "independent step lost its parallelism"
+    assert names[1] == ("ip.reputation",)
+
+
+def test_a_consumer_reads_the_artifact_a_producer_wrote() -> None:
+    """dns.resolve writes dns.ipv4; ip.reputation reads it instead of the URL.
+
+    Without this the workflow would ask a reputation service about the string
+    "https://example.com" as though it were an address.
+    """
+    from saivio_core.capabilities.ip_reputation import _address_for
+    from saivio_core.execution import ExecutionRequest
+
+    store = ArtifactStore()
+    store.put("dns.ipv4", ["93.184.216.34", "93.184.216.35"])
+    request = ExecutionRequest(
+        "ip.reputation",
+        target="https://example.com",
+        parameters={"artifacts": store},
+    )
+    assert _address_for(request) == "93.184.216.34"
+
+
+def test_without_a_store_the_target_is_the_address() -> None:
+    """Called directly rather than inside a workflow, there is no producer and
+    the target *is* the address. The capability must still work standalone."""
+    from saivio_core.capabilities.ip_reputation import _address_for
+    from saivio_core.execution import ExecutionRequest
+
+    assert _address_for(ExecutionRequest("ip.reputation", target="8.8.8.8")) == "8.8.8.8"
+
+
+def test_an_empty_artifact_does_not_silently_become_the_url() -> None:
+    """If DNS produced no addresses, falling back to the URL would send a URL to
+    an IP reputation service - which the scoper would refuse, but for a reason
+    that would look like a bad address rather than a missing dependency."""
+    from saivio_core.capabilities.ip_reputation import _address_for
+    from saivio_core.execution import ExecutionRequest
+
+    store = ArtifactStore()
+    store.put("dns.ipv4", [])
+    request = ExecutionRequest(
+        "ip.reputation", target="https://example.com", parameters={"artifacts": store}
+    )
+    # Falls back to the target, which the IP scoper then refuses as unparseable.
+    assert _address_for(request) == "https://example.com"

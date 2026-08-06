@@ -8,12 +8,10 @@ That is the first workflow whose aggregation receives *mixed* evidence - one ste
 that reports facts and no verdict, one that reports a verdict - which is what the
 precedence rules were written for and could not previously be exercised.
 
-**Still missing, recorded rather than hidden.** ``ip.reputation`` is not a step
-here yet, because nothing feeds it: the engine dispatches every step against the
-same target, and the IP has to come *from* the DNS answer. Chaining a step's
-output into another step's input is a real feature the engine does not have, and
-it should be added when a second workflow needs it rather than invented now for
-one. Until then ``ip.safety`` takes an address directly.
+``ip.reputation`` now runs in stage 2, consuming the ``dns.ipv4`` artifact that
+``dns.resolve`` produces. It is *declared*, not discovered: the engine orders
+steps and never adds them, so the workflow's privilege stays computable from its
+declaration.
 """
 
 from __future__ import annotations
@@ -26,7 +24,13 @@ WORKFLOWS: tuple[Workflow, ...] = (
     Workflow(
         id="url.safety",
         question="Is this website safe?",
-        steps=(Step("dns.resolve"), Step("url.reputation.domain")),
+        steps=(
+            Step("dns.resolve", produces=frozenset({"dns.ipv4", "dns.ipv6"})),
+            Step("url.reputation.domain"),
+            # Runs in stage 2: it consumes what DNS produces. Declared here, not
+            # discovered at runtime - the engine orders steps, never adds them.
+            Step("ip.reputation", consumes=frozenset({"dns.ipv4"})),
+        ),
     ),
     Workflow(
         id="ip.safety",

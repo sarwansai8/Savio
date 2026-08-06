@@ -196,6 +196,10 @@ def parse_answer(payload: Any, record_type: str) -> tuple[list[str], int | None]
 
 
 #: DNS numeric type codes, from the DoH JSON contract.
+#: Artifact names are the concept, not the DNS mnemonic: a consumer wanting
+#: addresses should not have to know that "A" means IPv4.
+_ARTIFACT_NAMES = {"a": "ipv4", "aaaa": "ipv6"}
+
 _TYPE_CODES = {"A": 1, "AAAA": 28, "CNAME": 5, "MX": 15, "NS": 2, "TXT": 16}
 
 
@@ -226,7 +230,9 @@ class DnsResolveExecutor:
                 request.capability_id, ExecutionStatus.UNAVAILABLE, detail="not_configured"
             )
 
+        store = request.parameters.get("artifacts")
         records: dict[str, str] = {}
+        structured: dict[str, list[str]] = {}
         ttls: dict[str, int] = {}
         failures = 0
         for record_type in RECORD_TYPES:
@@ -248,6 +254,7 @@ class DnsResolveExecutor:
                 # field. The separator is one a DNS record value cannot contain,
                 # since _clean has already refused control characters.
                 records[record_type.lower()] = " | ".join(values)
+                structured[record_type.lower()] = values
                 if ttl is not None:
                     ttls[record_type.lower()] = ttl
 
@@ -257,6 +264,14 @@ class DnsResolveExecutor:
             return ExecutionResult.failure(
                 request.capability_id, ExecutionStatus.UNAVAILABLE, detail="resolver_unreachable"
             )
+
+        if store is not None:
+            # Artifacts keep their structure; evidence stays scalar. The two have
+            # different consumers - code reads one, humans and logs read the other
+            # - and flattening for the second would force the first to parse it
+            # back, introducing a split that can disagree with this join.
+            for record_type, values in structured.items():
+                store.put(f"dns.{_ARTIFACT_NAMES.get(record_type, record_type)}", values)
 
         return ExecutionResult.success(
             request.capability_id,

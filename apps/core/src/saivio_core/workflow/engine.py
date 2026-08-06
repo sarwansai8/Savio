@@ -36,6 +36,7 @@ from saivio_core.execution import (
 from saivio_core.observability import Journal
 
 from .aggregate import assess
+from .artifacts import ArtifactStore
 from .types import Assessment, Step, StepOutcome, Workflow
 
 __all__ = ["run"]
@@ -61,6 +62,7 @@ async def _run_step(
     dispatcher: Dispatcher,
     context: ExecutionContext,
     into: dict[str, StepOutcome],
+    artifacts: ArtifactStore,
 ) -> None:
     """Execute one step and record its outcome. Never raises.
 
@@ -74,7 +76,14 @@ async def _run_step(
             ExecutionRequest(
                 capability_id=step.capability_id,
                 target=target,
-                parameters={"context": context, "deadline": context.remaining_seconds},
+                parameters={
+                    "context": context,
+                    "deadline": context.remaining_seconds,
+                    # One store per run. A capability reads what earlier stages
+                    # produced and writes what it produces; it never learns which
+                    # capability produced what, so no coupling is created.
+                    "artifacts": artifacts,
+                },
             )
         )
     except Exception as error:  # see docstring: a raising step would kill its siblings
@@ -103,6 +112,7 @@ async def run(
 ) -> Assessment:
     """Run every step of ``workflow`` against ``target`` and assess the result."""
     outcomes: dict[str, StepOutcome] = {}
+    artifacts = ArtifactStore()
 
     # Stages run in order; the steps inside one stage run together. A workflow
     # with no artifact dependencies is a single stage, so the fully-parallel case
@@ -110,7 +120,7 @@ async def run(
     for stage in workflow.stages:
         async with anyio.create_task_group() as steps:
             for step in stage:
-                steps.start_soon(_run_step, step, target, dispatcher, context, outcomes)
+                steps.start_soon(_run_step, step, target, dispatcher, context, outcomes, artifacts)
 
     # Declaration order, not completion order: the same workflow must produce the
     # same evidence ordering every run, or two identical assessments will look

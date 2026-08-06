@@ -91,7 +91,7 @@ class IpReputationExecutor:
         self._settings = settings
 
     async def run(self, request: ExecutionRequest) -> ExecutionResult:
-        target = request.target
+        target = _address_for(request)
         if target is None or not target.strip():
             return _unavailable(request.capability_id, "no_target")
 
@@ -181,6 +181,27 @@ def _score_and_verdict(body: str | None) -> tuple[int, str] | None:
 
 def _unavailable(capability_id: str, reason: str) -> ExecutionResult:
     return ExecutionResult.failure(capability_id, ExecutionStatus.UNAVAILABLE, detail=reason)
+
+
+def _address_for(request: ExecutionRequest) -> str | None:
+    """The address to check: an artifact if a producer supplied one, else the target.
+
+    Inside ``url.safety`` the target is a URL, and the address comes from
+    ``dns.resolve`` via the artifact store. Called directly - a user asking about
+    one IP - there is no store and the target *is* the address.
+
+    Only the first address is checked. That is a real limitation rather than an
+    oversight: a name with five A records would otherwise cost five reputation
+    lookups per workflow, and fanning one step into N is a change to what the
+    workflow declared. Recorded so the next person does not assume all of them
+    were checked.
+    """
+    store = request.parameters.get("artifacts")
+    if store is not None and store.has("dns.ipv4"):
+        addresses = store.get("dns.ipv4")
+        if isinstance(addresses, list) and addresses:
+            return str(addresses[0])
+    return request.target
 
 
 def _correlation_of(request: ExecutionRequest) -> str | None:
