@@ -9,28 +9,54 @@ Living state of the repository. Updated when work completes, not in batches
 
 ## Current position
 
-**Milestone 2 — Security Boundary and Authorization.** Steps 1–8 complete, C2
-complete, **Step 9 complete**. N2 and N3 fixed. Nothing is pushed.
+**Milestone 2 complete, plus the transport stack and two capabilities.**
+Nothing is pushed.
 
 Verified (Linux, Python 3.10):
 
 ```
 RUFF             All checks passed!
-RUFF FORMAT      71 files already formatted
-MYPY STRICT      Success: no issues found in 71 source files
-PYTEST+COVERAGE  640 passed, 2 skipped — total coverage 97.97% (gate 90%)
+RUFF FORMAT      90 files already formatted
+MYPY STRICT      Success: no issues found in 90 source files
+PYTEST+COVERAGE  942 passed, 3 skipped - total coverage 98.37% (gate 90%)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
+N2+N3 = 640 / 97.97%. Transport stack = 890 / 98.28%.
 
-**The first vertical slice now runs end to end over a real socket:**
+**Two capabilities run end to end over a real socket:**
 
     Request -> Boundary -> Authorization -> Audit(intent)
-            -> Dispatcher -> FileHashExecutor -> Audit(outcome) -> Response
+            -> Dispatcher -> Executor -> Audit(outcome) -> Response
 
-`POST /v1/file/hash` is reachable, authorised, audited, and returns evidence.
-Confirmation is the one stage not in that path, because `file.hash` is
-`READ_ONLY` — D4 stays open by design.
+| Capability | Tier | Egress | Route |
+|---|---|---|---|
+| `file.hash` | READ_ONLY | NONE | `POST /v1/file/hash` |
+| `url.reputation.domain` | ACTIVE_SCAN | METADATA | `POST /v1/url/reputation/domain` |
+
+Confirmation is the one stage still not in that path, because neither capability
+is MUTATING - D4 stays open by design.
+
+**Transport stack (steps 14-17), all verified against real sockets:**
+
+    config -> policy-aware egress -> circuit breaker -> retry -> metrics
+
+- `config` - typed, env-only, secrets that resist accidental disclosure (C3 closed)
+- `egress` - no caller-supplied URLs (SSRF unexpressible), redirects refused,
+  `trust_env=False` so proxy variables cannot capture credentialed calls
+- `breaker` - per provider, transient failures only, one half-open probe
+- `retry` - full jitter, total budget, `Retry-After` honoured, 500 not retried
+- `metrics` - in-memory counters, stable names, deliberately no HTTP endpoint
+
+`ProviderContract` carries per-provider policy; `CapabilityContract` now holds an
+executor *factory*, since a network executor needs a connection pool that does not
+exist at import time.
+
+**One unverified seam:** `url_reputation._verdict_from` has never run against a
+live vendor, because that needs an API key. Everything underneath it is verified.
+An unrecognised schema degrades to `UNAVAILABLE`, never to a verdict, which is
+what makes deferring it safe.
+
 
 **CI is UNVERIFIED** until it runs on GitHub. Four jobs: Ubuntu × 3.10/3.12/3.13,
 Windows gates, and a cross-platform audit fixture that closes TESTPLAN F14.
@@ -50,6 +76,8 @@ Windows gates, and a cross-platform audit fixture that closes TESTPLAN F14.
 | M2 Step 8 — Execution dispatcher | Complete, 28 tests |
 | C2 — Structured logging | Complete, 82 tests. ADR-001 §5.3 now emitted |
 | M2 Step 9 — First capability | Complete. `file.hash` reachable end to end, 77 tests |
+| Transport stack | Complete. config, egress, breaker, retry, metrics - all verified against real sockets |
+| Step 18 — `url.reputation.domain` | Complete. First egress capability. Vendor parse is the one unverified seam |
 | N2 — Target transport | Fixed. Percent-encoded UTF-8, decoded once. **ADR-003 v3 row awaits ratification** |
 | N3 — Scope enforcement | Fixed, and it exposed a fail-open branch in `authorize()` |
 | CQS — Capability Quality Standard | Executable, not a document: `registry.py` refuses bad contracts at import; `test_contracts.py` parametrises over every row |
