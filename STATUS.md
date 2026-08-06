@@ -18,7 +18,7 @@ Verified (Linux, Python 3.10):
 RUFF             All checks passed!
 RUFF FORMAT      98 files already formatted
 MYPY STRICT      Success: no issues found in 98 source files
-PYTEST           1066 passed, 3 skipped (110s)
+PYTEST           1076 passed, 3 skipped (82s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
@@ -513,7 +513,40 @@ from the use of a task group); one correlation ID across the fan-out; one shared
 deadline; **a raising step does not cancel its siblings** — the task-group default
 would turn one flaky provider into a total outage.
 
-Not yet done: no gateway route. The engine is reachable from code, not HTTP.
+### Workflow privilege — derived, never declared
+
+A workflow's tier and egress are the **maximum over its steps** ("lowest
+privilege wins"). Derivation rather than a written constant because the failure
+mode of a constant is silent: add a MUTATING step to a workflow still declaring
+READ_ONLY and it becomes a privileged capability reachable through an
+unprivileged door, with every test still passing.
+
+Both enums are `IntEnum` and documented as ordered, so `max` is meaningful
+rather than incidental.
+
+Consequence that matters: a voice caller, hardcoded READ_ONLY by ADR-002, cannot
+run a workflow containing an ACTIVE_SCAN step — even though it could run every
+READ_ONLY step in that workflow individually.
+
+The derived capability's disclosure is composed from its steps' disclosures.
+Consent to a workflow is consent to everything it does; a generic "runs a safety
+check" would be consent to something unspecified.
+
+**Audit decision, corrected during implementation.** Sai chose "one record per
+step, as it does today". Measurement showed that description was wrong: the only
+audit writer is the gateway middleware, and a step dispatched inside the engine
+never reaches it, so a step writes *nothing* today. Per-step auditing would need
+an audit writer outside the gateway, writing before each dispatch to preserve
+ADR-003 §7 ordering. The workflow-as-capability decision resolves it instead —
+**the workflow is the operation the user authorised, so it gets exactly one
+record**: one target_hash, one decision, no FIELD_ORDER change, no second writer.
+Provider-level detail stays in the journal, tied together by correlation ID.
+
+Not yet done: no gateway route. The engine and its privilege model are reachable
+from code, not HTTP. Route shape agreed: `/v1/workflows/...`, target in a JSON
+body routed through the same `normalize_target` (JSON is UTF-8 by spec, so a body
+does not reintroduce the latin-1 hazard behind N2 — the risk is two normalisers,
+not two transports), steps listed as capabilities only.
 
 ## Next — agreed 2026-08-06
 

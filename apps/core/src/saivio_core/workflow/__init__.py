@@ -7,6 +7,7 @@ not decide what one does.
 
 from .aggregate import assess
 from .engine import evidence_of, run
+from .privilege import capability_for, privilege_of
 from .registry import WORKFLOWS, workflow_for, workflows
 from .types import Assessment, Risk, Step, StepOutcome, Workflow
 
@@ -18,7 +19,9 @@ __all__ = [
     "StepOutcome",
     "Workflow",
     "assess",
+    "capability_for",
     "evidence_of",
+    "privilege_of",
     "run",
     "workflow_for",
     "workflows",
