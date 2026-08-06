@@ -302,7 +302,10 @@ def test_malformed_target_is_400(client: TestClient) -> None:
     headers["X-Saivio-Target"] = "%FF%FE"
     response = client.post(ROUTE, headers=headers)
     assert response.status_code == 400
-    assert response.json() == {"error": "malformed_target"}
+    body = response.json()
+    assert body["error"] == "malformed_target"
+    # Every refusal carries the identifier, so "it said malformed" is traceable.
+    assert body["correlation_id"]
 
 
 def test_unavailable_is_not_confusable_with_a_missing_route(

@@ -9,21 +9,22 @@ Living state of the repository. Updated when work completes, not in batches
 
 ## Current position
 
-**Milestone 2 complete, plus the transport stack and three capabilities.**
-Nothing is pushed.
+**Milestone 2 complete, plus the transport stack, three capabilities, and
+correlation identifiers.** Nothing is pushed: 25 commits local-only, on OneDrive.
 
 Verified (Linux, Python 3.10):
 
 ```
 RUFF             All checks passed!
-RUFF FORMAT      95 files already formatted
-MYPY STRICT      Success: no issues found in 95 source files
-PYTEST           1000 passed, 3 skipped (107s)
+RUFF FORMAT      98 files already formatted
+MYPY STRICT      Success: no issues found in 98 source files
+PYTEST           1036 passed, 3 skipped (79s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
 N2+N3 = 640 / 97.97%. Transport stack = 890 / 98.28%. Provider #1 = 942 / 98.37%.
-Provider #2 = 979 / 98.15%.
+Provider #2 = 979 / 98.15%. Correlation IDs = 1036 / (coverage unmeasured
+this run).
 
 **Suite runtime, measured by area** against the agreed targets:
 
@@ -370,6 +371,51 @@ recorded so far was ASCII, which is identical under both NFC and UTF-8 — so v2
 logs remain valid and verifiable. That is why it is a clarification row rather
 than a format version bump.
 
+## Correlation identifiers — D1 foundation, complete 2026-08-06
+
+One identifier is minted per request and never regenerated. Where it now appears:
+
+| Layer | Carries it |
+|---|---|
+| Response | `correlation_id` in the body and the `X-Correlation-ID` header, on success, failure and denial |
+| Journal | every gateway event, and now every capability outcome |
+| Egress | `X-Correlation-ID` outbound, unchanged across all retry attempts |
+| Errors | 400 malformed-target and 403 denials both echo it |
+
+Design decisions worth keeping:
+
+- **UUIDv4, not v7.** `uuid.uuid7` does not exist before Python 3.14 and the floor
+  is 3.10. Hand-rolling v7 was rejected: a bespoke identifier format is a
+  maintenance liability for a sortability property nothing currently needs.
+- **An inbound header is caller data, not a trusted value.** It reaches the
+  journal, so it is parsed as a UUID and replaced if it is not one (R8). A newline
+  in that header would otherwise forge a log line.
+- **Malformed is replaced, never refused.** Failing a valid request because its
+  trace header was bad would turn an observability nicety into an outage.
+- **No `user_id` or `principal` on `ExecutionContext`.** ADR-002 says there is no
+  user identity; a field that is always `None` invites code to start depending on
+  it. `caller` is what ADR-002 actually authorises.
+- **No `cancel_token`.** anyio already carries cancellation. A second mechanism
+  would be a parallel truth, and the two would eventually disagree.
+
+Enforced, not documented: `test_only_one_module_mints_correlation_ids` fails the
+build if any package outside `execution/correlation.py` calls a `uuid` generator.
+Verified by planting `uuid.uuid4()` in `capabilities/ip_reputation.py` and
+confirming the failure names the file, then restoring it.
+
+A gap the tests found rather than review: a purely local capability emitted **no
+journal events at all** — only egress and refusals were reporting. That was the
+open item in ADR-004 §10 and is now closed by `capability.completed`.
+
+### Open — needs your ratification, not my edit
+
+The spec asked that audit records include `correlation_id`. `FIELD_ORDER` in
+`audit/canonical.py` has no such field, and adding one changes the hashed payload
+and therefore every chain computed after it. ADR-003 §9 already reasoned about
+exactly this cost for `chain_id`. So this is a proposed ADR-003 row for you to
+ratify, not an additive edit I should make quietly. Correlation is currently
+traceable through the journal, which is not hash-chained.
+
 ## Next — agreed 2026-08-06
 
 Sequencing settled: **build a diverse set of capabilities before Memory, Planner,
@@ -403,10 +449,10 @@ Two items from the proposed capability list carry more than a tier:
   SQLite twice (mypy's cache, and application databases before it). Git's index
   relies on the same locking. Recommendation stands: move off OneDrive before
   `git init`.
-- **Steps 6–8, CI, and C2 are uncommitted.** One commit exists in the repository.
-  Measured at Step 8: 6 modified, 10 untracked; CI, Future Research, and now the
-  observability package on top. Still the highest expected-loss item in the
-  project, and it has grown every session it stayed open.
+- **25 commits are unpushed.** They exist only in a working tree on OneDrive,
+  whose file locking has already broken SQLite twice. `git push origin main` is
+  one command and remains the highest expected-loss item in the project. It has
+  grown every session it stayed open.
 - **Repository name.** Remote is `sarwansai8/Savio`; the project is `Saivio`.
   Cheapest to rename now while docs and CI are minimal.
 

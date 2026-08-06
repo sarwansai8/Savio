@@ -34,10 +34,25 @@ from saivio_core.authz import (
     authorize,
     parse_caller,
 )
+from saivio_core.execution import (
+    CORRELATION_HEADER,
+    CorrelationId,
+    ExecutionContext,
+    parse_correlation_id,
+)
 from saivio_core.gateway.target import TARGET_HEADER, TargetEncodingError, decode_target
 from saivio_core.observability import Journal, NullJournal
 
-__all__ = ["TARGET_HEADER", "TARGET_SCOPE_KEY", "AuthorizationMiddleware"]
+__all__ = [
+    "CONTEXT_SCOPE_KEY",
+    "TARGET_HEADER",
+    "TARGET_SCOPE_KEY",
+    "AuthorizationMiddleware",
+]
+
+#: Where the request context is published for the route to read. Namespaced so it
+#: cannot collide with an ASGI server's or Starlette's own scope keys.
+CONTEXT_SCOPE_KEY = "saivio.context"
 
 #: Where the decoded target is published for the route to read. Namespaced so it
 #: cannot collide with an ASGI server's or Starlette's own scope keys.
@@ -77,13 +92,36 @@ class AuthorizationMiddleware:
         method = scope.get("method", "")
         path = scope.get("path", "")
 
+        # The context is built before anything can fail, so that a 404 for an
+        # undeclared route is as traceable as a successful request. An identifier
+        # that only exists on the happy path is absent from exactly the events
+        # someone is investigating.
+        correlation_id, supplied = parse_correlation_id(_raw_header(scope, CORRELATION_HEADER))
+        caller = parse_caller(_header(scope, _CALLER_HEADER_BYTES))
+        context = ExecutionContext(
+            correlation_id=correlation_id,
+            caller=caller,
+            correlation_supplied=supplied,
+        )
+        scope[CONTEXT_SCOPE_KEY] = context
+
+        if not supplied and _raw_header(scope, CORRELATION_HEADER) is not None:
+            # The caller sent something and it was not usable. Worth saying out
+            # loud: a client that believes it is propagating a trace, while every
+            # request gets a fresh identifier, is a silent failure.
+            self._journal.warning(
+                "correlation.replaced",
+                correlation_id=str(correlation_id),
+                reason="malformed",
+            )
+
         try:
             capability = self._registry.require(method, path)
         except UndeclaredCapabilityError:
             # Unknown paths reach here too. Both cases are refusals, and both
             # must be refusals: an undeclared route is not a route we know is
             # safe, it is a route nobody classified.
-            await _deny(send, 404, {"error": "not_found"})
+            await _deny(send, 404, {"error": "not_found"}, correlation_id)
             return
 
         # Decoded exactly once, before any consumer sees it (N2). Everything
@@ -96,8 +134,12 @@ class AuthorizationMiddleware:
             # 400, not 403: the request is malformed, and no authorization
             # decision has been reached. The reason is deliberately not echoed -
             # the message would quote caller-supplied bytes (R8).
-            self._journal.warning("target.malformed", capability=capability.id)
-            await _deny(send, 400, {"error": "malformed_target"})
+            self._journal.warning(
+                "target.malformed",
+                correlation_id=str(correlation_id),
+                capability=capability.id,
+            )
+            await _deny(send, 400, {"error": "malformed_target"}, correlation_id)
             return
 
         # Handed to the route through the scope rather than left for it to parse
@@ -106,7 +148,6 @@ class AuthorizationMiddleware:
         # same string that authorization allowed and audit recorded.
         scope[TARGET_SCOPE_KEY] = target
 
-        caller = parse_caller(_header(scope, _CALLER_HEADER_BYTES))
         # `target=` is what makes Capability.scope real (N3). Without it,
         # `authorize` could never evaluate scope and DenialReason.OUT_OF_SCOPE
         # was unreachable - a control that looked like one and was not.
@@ -153,12 +194,13 @@ class AuthorizationMiddleware:
             )
             self._journal.info(
                 "authz.denied",
+                correlation_id=str(correlation_id),
                 capability=capability.id,
                 caller=caller.value,
                 tier=capability.tier.name.lower(),
                 reason=reason,
             )
-            await _deny(send, 403, payload)
+            await _deny(send, 403, payload, correlation_id)
             return
 
         # ADR-002 §4.3 step 8: the intent record is durable before the operation
@@ -183,11 +225,12 @@ class AuthorizationMiddleware:
             # too the refusal leaves no trace at all.
             self._journal.error(
                 "audit.write_failed",
+                correlation_id=str(correlation_id),
                 capability=capability.id,
                 tier=capability.tier.name.lower(),
                 consequence="operation_refused",
             )
-            await _deny(send, 503, {"error": "audit_unavailable"})
+            await _deny(send, 503, {"error": "audit_unavailable"}, correlation_id)
             return
 
         try:
@@ -284,16 +327,33 @@ def _header(scope: Scope, name: bytes) -> str | None:
     return None if raw is None else raw.decode("latin-1")
 
 
-async def _deny(send: Send, status: int, payload: dict[str, object]) -> None:
+async def _deny(
+    send: Send,
+    status: int,
+    payload: dict[str, object],
+    correlation_id: CorrelationId | None = None,
+) -> None:
+    """Refuse, echoing the correlation id.
+
+    In the body *and* the header. The body is what a developer reads; the header
+    is what survives when a client only logs response metadata. A user reporting
+    "it said forbidden" can then be answered by looking up one identifier rather
+    than guessing which of the day's requests they meant.
+    """
+    if correlation_id is not None:
+        payload = {**payload, "correlation_id": str(correlation_id)}
     body = json.dumps(payload).encode("utf-8")
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    if correlation_id is not None:
+        headers.append((CORRELATION_HEADER, str(correlation_id).encode("ascii")))
     await send(
         {
             "type": "http.response.start",
             "status": status,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode("ascii")),
-            ],
+            "headers": headers,
         }
     )
     await send({"type": "http.response.body", "body": body})

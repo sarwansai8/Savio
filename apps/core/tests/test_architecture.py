@@ -149,6 +149,89 @@ def test_docstrings_naming_a_module_are_not_counted_as_imports() -> None:
     assert not [node for node in ast.walk(prose) if isinstance(node, ast.ImportFrom | ast.Import)]
 
 
+# --- one identifier, one birthplace ---------------------------------------
+
+#: The single module permitted to mint a correlation identifier.
+CORRELATION_ORIGIN = SOURCE / "execution" / "correlation.py"
+
+#: ``uuid``'s generators. Scoped deliberately to this module: ``secrets`` and
+#: ``random`` are used legitimately elsewhere (session tokens, retry jitter), so a
+#: rule spanning them would have false positives, and a check with false positives
+#: gets weakened until it catches nothing. The rule this test enforces is therefore
+#: "no second UUID source", which is the shape the violation would actually take -
+#: not "no randomness anywhere", which is unenforceable.
+UUID_GENERATORS = frozenset({"uuid1", "uuid3", "uuid4", "uuid5", "uuid6", "uuid7", "uuid8"})
+
+
+def _uuid_calls(path: Path) -> list[str]:
+    """Names of ``uuid`` generator calls made in ``path``.
+
+    Catches both ``uuid.uuid4()`` and a ``from uuid import uuid4`` call, since the
+    import style must not decide whether a rule applies.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        if isinstance(function, ast.Attribute) and function.attr in UUID_GENERATORS:
+            if isinstance(function.value, ast.Name) and function.value.id == "uuid":
+                found.append(f"uuid.{function.attr}()")
+        elif isinstance(function, ast.Name) and function.id in UUID_GENERATORS:
+            found.append(f"{function.id}()")
+    return found
+
+
+def test_only_one_module_mints_correlation_ids() -> None:
+    """Generate once, propagate everywhere - as a structural fact.
+
+    A capability that minted its own id would produce a log line and an audit
+    record that disagree about which request they describe. That is worse than
+    having no correlation id at all, because a reader would trust it. The failure
+    is silent by nature: every test still passes, the telemetry is just quietly
+    wrong. So the rule is enforced here rather than in review.
+    """
+    offenders: list[str] = []
+    for package in (*SUBSTRATE, "capabilities", "gateway", "runtime"):
+        for path in _modules(package):
+            if path == CORRELATION_ORIGIN:
+                continue
+            for call in _uuid_calls(path):
+                offenders.append(f"{path.relative_to(SOURCE)} calls {call}")
+    assert not offenders, f"only execution/correlation.py may mint an identifier; found {offenders}"
+
+
+def test_the_origin_module_does_mint_one() -> None:
+    """Otherwise the rule above passes because nothing generates ids at all."""
+    assert _uuid_calls(CORRELATION_ORIGIN), "the one permitted source generates nothing"
+
+
+def test_the_minting_check_would_catch_a_violation() -> None:
+    """Both import styles, planted synthetically so the tree stays clean."""
+    import tempfile
+
+    for source in (
+        "import uuid\ndef run():\n    return uuid.uuid4()\n",
+        "from uuid import uuid4\ndef run():\n    return uuid4()\n",
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            planted = Path(directory) / "violation.py"
+            planted.write_text(source, encoding="utf-8")
+            assert _uuid_calls(planted), f"the check missed a violation in: {source!r}"
+
+    with tempfile.TemporaryDirectory() as directory:
+        innocent = Path(directory) / "clean.py"
+        innocent.write_text(
+            '"""Reads uuid4 identifiers, never calls uuid.uuid4()."""\n'
+            "from saivio_core.execution import ExecutionContext\n"
+            "def run(context: ExecutionContext) -> str:\n"
+            "    return str(context.correlation_id)\n",
+            encoding="utf-8",
+        )
+        assert not _uuid_calls(innocent), "prose naming uuid4 was counted as a call"
+
+
 # --- the extensibility measurement ----------------------------------------
 
 

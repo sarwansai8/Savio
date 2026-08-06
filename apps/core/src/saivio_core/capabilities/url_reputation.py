@@ -51,7 +51,12 @@ from saivio_core.capabilities.adapter import NO_CONFIDENCE, Verdict, reason_for
 from saivio_core.capabilities.url_scope import EgressLevel, UrlRefusedError, strip_for_egress
 from saivio_core.config import CapabilitySettings, Settings
 from saivio_core.egress import BreakerPolicy, EgressClient, ProviderContract, RetryPolicy
-from saivio_core.execution import ExecutionRequest, ExecutionResult, ExecutionStatus
+from saivio_core.execution import (
+    ExecutionContext,
+    ExecutionRequest,
+    ExecutionResult,
+    ExecutionStatus,
+)
 
 __all__ = [
     "URL_REPUTATION_DOMAIN",
@@ -121,6 +126,7 @@ class DomainReputationExecutor:
             path=_lookup_path(settings, stripped.host),
             provider=REPUTATION_PROVIDER.name,
             retry=REPUTATION_PROVIDER.retry,
+            correlation_id=_correlation_of(request),
         )
 
         if not response.succeeded:
@@ -197,3 +203,17 @@ def _verdict_from(body: str | None) -> str | None:
 
 def _unavailable(capability_id: str, reason: str) -> ExecutionResult:
     return ExecutionResult.failure(capability_id, ExecutionStatus.UNAVAILABLE, detail=reason)
+
+
+def _correlation_of(request: ExecutionRequest) -> str | None:
+    """The request's correlation id, if the gateway supplied a context.
+
+    Read rather than created. A capability that minted its own identifier would
+    produce a second value for one request, and an architecture test fails the
+    build if any package outside ``execution.correlation`` calls ``uuid4``.
+
+    ``None`` when an executor is driven directly, as in unit tests - the absence
+    is honest, not a fallback identifier that would look real in a log.
+    """
+    context = request.parameters.get("context")
+    return str(context.correlation_id) if isinstance(context, ExecutionContext) else None

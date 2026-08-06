@@ -231,7 +231,9 @@ def test_malformed_target_is_rejected_before_authorization(client: TestClient) -
     scope denial would imply one was."""
     response = client.get(SCOPED_PATH, headers=_headers(raw="%FF%FE"))
     assert response.status_code == 400
-    assert response.json() == {"error": "malformed_target"}
+    body = response.json()
+    assert body["error"] == "malformed_target"
+    assert body["correlation_id"]
 
 
 def test_raw_unencoded_non_ascii_target_is_rejected(client: TestClient) -> None:

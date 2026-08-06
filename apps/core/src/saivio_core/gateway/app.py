@@ -13,7 +13,6 @@ descriptors, permission evaluation, confirmation, and audit are Steps 5-7.
 from __future__ import annotations
 
 import json
-import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 
@@ -44,12 +43,15 @@ from saivio_core.capabilities.registry import (
 from saivio_core.config import Settings
 from saivio_core.egress import EgressClient
 from saivio_core.execution import (
+    CORRELATION_HEADER,
     Dispatcher,
+    ExecutionContext,
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
 )
 from saivio_core.gateway.authorization import (
+    CONTEXT_SCOPE_KEY,
     TARGET_SCOPE_KEY,
     AuthorizationMiddleware,
 )
@@ -277,7 +279,7 @@ def create_app(
     for contract in contract_rows:
         app.add_api_route(
             contract.path,
-            _capability_route(contract, execution),
+            _capability_route(contract, execution, telemetry),
             methods=[contract.method],
             name=f"capability:{contract.capability.id}",
         )
@@ -338,6 +340,7 @@ def create_app(
 def _capability_route(
     contract: CapabilityContract,
     execution: Dispatcher,
+    journal: Journal,
 ) -> Callable[[Request], Awaitable[Response]]:
     """Build the handler for one contract.
 
@@ -361,6 +364,17 @@ def _capability_route(
         becomes ``%``.
         """
         target = request.scope.get(TARGET_SCOPE_KEY)
+        context = request.scope.get(CONTEXT_SCOPE_KEY)
+        if not isinstance(context, ExecutionContext):
+            # Only reachable if the middleware stack were reordered. Building a
+            # fresh context would produce a second identifier for one request,
+            # which is the exact failure correlation exists to prevent - so this
+            # is a programming error, not something to paper over.
+            raise RuntimeError("no ExecutionContext on the request scope")
+
+        # The capability's own timeout, clamped by whatever the request already
+        # had. The tighter of the two always wins.
+        bounded = context.with_deadline(contract.timeout)
         result = await execution.dispatch(
             ExecutionRequest(
                 capability_id=contract.capability.id,
@@ -369,10 +383,27 @@ def _capability_route(
                 # dispatcher's `fail_after` cancels the await, but a thread already
                 # inside a blocking read cannot be interrupted, so it needs the
                 # deadline itself in order to stop.
-                parameters={"deadline": time.monotonic() + contract.timeout},
+                parameters={
+                    "deadline": bounded.deadline,
+                    "context": bounded,
+                },
             )
         )
-        return _result_response(result)
+        # Capability-level telemetry, added when a correlation test found the
+        # journal carried nothing for a purely local capability - only egress and
+        # refusals were emitting. That gap was recorded in ADR-004 section 10 and
+        # is now closed: every capability reports its own outcome, so a request
+        # that never touches the network is still traceable.
+        journal.info(
+            "capability.completed",
+            correlation_id=str(bounded.correlation_id),
+            capability=contract.capability.id,
+            caller=bounded.caller.value,
+            status=result.status.value,
+            reason=result.detail,
+            duration_ms=round(bounded.elapsed_ms, 1),
+        )
+        return _result_response(result, bounded)
 
     return route
 
@@ -397,7 +428,7 @@ _STATUS_CODES: dict[ExecutionStatus, int] = {
 }
 
 
-def _result_response(result: ExecutionResult) -> Response:
+def _result_response(result: ExecutionResult, context: ExecutionContext | None = None) -> Response:
     """Render an ``ExecutionResult`` without letting a failure look like a result.
 
     ``evidence`` is present only on success. A response shape that always carried
@@ -410,21 +441,35 @@ def _result_response(result: ExecutionResult) -> Response:
         "capability": result.capability_id,
         "status": result.status.value,
     }
+    if context is not None:
+        # On success *and* on failure. "What is the correlation id?" has to be
+        # answerable from the response the user actually received.
+        payload["correlation_id"] = str(context.correlation_id)
     if result.succeeded:
         payload["evidence"] = result.data
     else:
         # Already a short category, never an exception message - the dispatcher
         # and the executor both guarantee that (R8).
         payload["reason"] = result.detail
-    return _json(status_code, payload)
+    headers = (
+        {CORRELATION_HEADER.decode("ascii"): str(context.correlation_id)}
+        if context is not None
+        else None
+    )
+    return _json(status_code, payload, headers)
 
 
-def _json(status: int, payload: dict[str, object]) -> Response:
+def _json(
+    status: int,
+    payload: dict[str, object],
+    headers: dict[str, str] | None = None,
+) -> Response:
     """JSON response built explicitly, so no middleware can add CORS headers."""
     return Response(
         content=json.dumps(payload),
         status_code=status,
         media_type="application/json",
+        headers=headers,
     )
 
 

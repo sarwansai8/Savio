@@ -160,6 +160,7 @@ class EgressClient:
         params: Mapping[str, str] | None = None,
         provider: str | None = None,
         retry: RetryPolicy | None = None,
+        correlation_id: str | None = None,
     ) -> EgressResponse:
         """Perform one outbound call, retrying under ``retry`` if given.
 
@@ -205,6 +206,7 @@ class EgressClient:
             path=path,
             params=params,
             provider=provider,
+            correlation_id=correlation_id,
         )
 
         attempt = 1
@@ -233,6 +235,9 @@ class EgressClient:
             await anyio.sleep(delay)
 
             attempt += 1
+            # The same identifier on every attempt. A retry is one request from
+            # the caller's side, so a vendor correlating three inbound calls
+            # should see one trace, not three.
             response = await self._attempt(
                 capability_id=capability_id,
                 settings=settings,
@@ -240,6 +245,7 @@ class EgressClient:
                 path=path,
                 params=params,
                 provider=provider,
+                correlation_id=correlation_id,
             )
 
         if provider is not None:
@@ -288,6 +294,7 @@ class EgressClient:
         path: str,
         params: Mapping[str, str] | None,
         provider: str | None,
+        correlation_id: str | None = None,
     ) -> EgressResponse:
         """One try. Retry policy lives entirely in ``request``."""
         if not settings.available or settings.secret is None:
@@ -316,12 +323,7 @@ class EgressClient:
                 method,
                 url,
                 params=dict(params) if params else None,
-                headers={
-                    # The one place a credential leaves this process. `grep -r
-                    # reveal_for_request` finds it.
-                    "Authorization": f"Bearer {settings.secret.reveal_for_request()}",
-                    "Accept": "application/json",
-                },
+                headers=_headers_for(settings, correlation_id),
                 timeout=timeout,
             )
         except httpx.TimeoutException:
@@ -440,3 +442,23 @@ def _parse_retry_after(raw: str | None) -> float | None:
     except ValueError:
         return None
     return seconds if seconds >= 0 else None
+
+
+def _headers_for(settings: CapabilitySettings, correlation_id: str | None) -> dict[str, str]:
+    """Outbound headers.
+
+    The correlation id goes out too. Most vendors ignore it; the ones that echo it
+    back turn "our logs say X, what do yours say" into a single lookup instead of
+    a timestamp-matching exercise. It is a UUID by construction, so it cannot
+    carry anything a header should not.
+    """
+    assert settings.secret is not None  # noqa: S101 - caller checked availability
+    headers = {
+        # The one place a credential leaves this process. `grep -r
+        # reveal_for_request` finds it.
+        "Authorization": f"Bearer {settings.secret.reveal_for_request()}",
+        "Accept": "application/json",
+    }
+    if correlation_id is not None:
+        headers["X-Correlation-ID"] = correlation_id
+    return headers
