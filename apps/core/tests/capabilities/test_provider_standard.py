@@ -217,6 +217,18 @@ def _execute(capability_id: str, target: str, endpoint: str) -> ExecutionResult:
 UNSAFE_INPUT = {
     "url.reputation.domain": ["file:///etc/passwd", "data:text/html,x", "not a url"],
     "ip.reputation": ["127.0.0.1", "192.168.1.47", "169.254.169.254", "10.0.0.1", "::1"],
+    # Internal names must not reach a public resolver: asking one about
+    # "payroll.corp" tells its operator that host exists. Single-label names are
+    # refused for the same reason, and IP literals are not a question DNS answers.
+    "dns.resolve": [
+        "localhost",
+        "fileserver",
+        "payroll.corp",
+        "printer.local",
+        "db.internal",
+        "10.0.0.1",
+        "",
+    ],
 }
 
 

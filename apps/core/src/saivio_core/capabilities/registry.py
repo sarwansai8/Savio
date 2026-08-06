@@ -28,6 +28,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from saivio_core.authz import Capability, CapabilityRegistry, RiskTier
+from saivio_core.capabilities.dns_resolve import (
+    DNS_RESOLVE,
+    RECORD_TYPES,
+    DnsResolveExecutor,
+)
 from saivio_core.capabilities.file_hash import FILE_HASH_CAPABILITY, FileHashExecutor
 from saivio_core.capabilities.ip_reputation import (
     IP_REPUTATION,
@@ -180,6 +185,27 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
         timeout=15.0,
         evidence_keys=frozenset(
             {"verdict", "confidence", "domain", "provider", "sent", "withheld", "latency_ms"}
+        ),
+    ),
+    CapabilityContract(
+        capability=DNS_RESOLVE,
+        executor_factory=lambda deps: DnsResolveExecutor(
+            client=deps.client, settings=deps.settings
+        ),
+        method="POST",
+        path="/v1/dns/resolve",
+        # Six record types, one request each, so the ceiling is well above a
+        # single lookup. Kept serial for now: the six share one provider, and a
+        # burst of six is exactly what a circuit breaker is meant to notice.
+        timeout=25.0,
+        evidence_keys=frozenset(
+            {
+                *(name.lower() for name in RECORD_TYPES),
+                "types_answered",
+                "min_ttl_seconds",
+                "types_queried",
+                "types_failed",
+            }
         ),
     ),
     CapabilityContract(

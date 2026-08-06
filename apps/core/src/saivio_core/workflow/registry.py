@@ -3,16 +3,17 @@
 One tuple, the same shape as ``capabilities/registry.py``: adding a workflow is a
 row, not an edit to the engine.
 
-**Measured limitation, recorded rather than hidden.** The flagship question "is
-this URL safe?" wants domain reputation *and* the reputation of the IP it
-resolves to. Saivio has both capabilities - but no DNS capability, so there is
-nothing to turn the URL into an IP. ``url.safety`` therefore declares the one
-step it can honestly run today.
+``url.safety`` now runs two steps: ``dns.resolve`` and ``url.reputation.domain``.
+That is the first workflow whose aggregation receives *mixed* evidence - one step
+that reports facts and no verdict, one that reports a verdict - which is what the
+precedence rules were written for and could not previously be exercised.
 
-That makes ``dns.resolve`` the highest-value capability to add next, ahead of
-anything on a feature list: it is the missing edge that turns the flagship
-workflow from one source into three. A workflow engine consulting a single
-source is not yet earning its existence.
+**Still missing, recorded rather than hidden.** ``ip.reputation`` is not a step
+here yet, because nothing feeds it: the engine dispatches every step against the
+same target, and the IP has to come *from* the DNS answer. Chaining a step's
+output into another step's input is a real feature the engine does not have, and
+it should be added when a second workflow needs it rather than invented now for
+one. Until then ``ip.safety`` takes an address directly.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ WORKFLOWS: tuple[Workflow, ...] = (
     Workflow(
         id="url.safety",
         question="Is this website safe?",
-        steps=(Step("url.reputation.domain"),),
+        steps=(Step("dns.resolve"), Step("url.reputation.domain")),
     ),
     Workflow(
         id="ip.safety",

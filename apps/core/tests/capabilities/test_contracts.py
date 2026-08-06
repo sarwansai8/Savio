@@ -300,6 +300,8 @@ def _representative_request(
         # `is_private` in Python and the scoper correctly refuses them, which is
         # how this test found my first choice was wrong.
         return ExecutionRequest(contract.capability.id, target="8.8.8.8")
+    if contract.capability.id == "dns.resolve":
+        return ExecutionRequest(contract.capability.id, target="example.com")
     return None
 
 
