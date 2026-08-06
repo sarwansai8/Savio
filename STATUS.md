@@ -18,7 +18,7 @@ Verified (Linux, Python 3.10):
 RUFF             All checks passed!
 RUFF FORMAT      98 files already formatted
 MYPY STRICT      Success: no issues found in 98 source files
-PYTEST           1039 passed, 3 skipped (136s)
+PYTEST           1066 passed, 3 skipped (110s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
@@ -462,6 +462,58 @@ by the record's own tag), not a field append.
 My recommendation in the ADR: accept the intent, defer the cutover until a second
 format-affecting change makes the version bump worth spending. Correlation stays
 traceable through the journal meanwhile, which is not hash-chained.
+
+## Phase 2 — the workflow engine (started 2026-08-06)
+
+Sai's call: 20% architecture, 80% product. Reasoning layer chosen as
+**deterministic workflows first** — no model. A workflow is declared data; a
+language model, when one exists, selects *which* workflow runs and never decides
+what one does. That keeps the security logic testable and reviewable after
+natural language is added in front of it.
+
+**Roadmap corrected against the repository.** Phase 2A listed URL Reputation and
+IP Reputation as work to start; both already ship, and `url.reputation.domain`
+*is* domain reputation. `file.hash` computes a hash — file hash *reputation* is a
+different capability needing a provider.
+
+**Measured finding that reorders the roadmap.** "Is this URL safe?" wants domain
+reputation plus the reputation of the IP it resolves to. Both capabilities exist;
+there is no DNS capability to connect them. So `url.safety` currently declares
+one step, and **`dns.resolve` is the highest-value capability to add next** —
+ahead of malware analysis or threat intel — because it is the missing edge that
+turns the flagship workflow from one source into three. A workflow engine
+consulting a single source is not yet earning its existence.
+
+### The risk engine, and why it has no score
+
+Precedence is fixed and ordered, never weighted:
+
+| # | Rule |
+|---|---|
+| 1 | Any `MALICIOUS` wins — a broken source cannot un-detect malware |
+| 2 | Any `SUSPICIOUS` next |
+| 3 | **Any step that did not complete ⇒ `INCONCLUSIVE` (R1)** |
+| 4 | `CLEAN` requires every step to have completed and one to have said so |
+| 5 | All completed, none had information ⇒ `INCONCLUSIVE` |
+
+Rule 3 sitting below detections and above clean is the whole design. The obvious
+implementation — count verdicts, take the majority — reports CLEAN when two of
+three sources are unreachable and the third says clean. The user cannot tell that
+from a genuine three-source clean.
+
+Rule 5 matters as much: a phishing domain registered an hour ago is unknown to
+every feed, which is exactly when someone is most likely to be looking at one.
+
+**No numeric score, asserted by a test.** Two categorical verdicts cannot become
+"73% risk" without inventing precision neither source provided — the same reason
+`NO_CONFIDENCE` exists. Callers get the category plus the counts behind it.
+
+Engine properties, each a test: steps run concurrently (measured, not inferred
+from the use of a task group); one correlation ID across the fan-out; one shared
+deadline; **a raising step does not cancel its siblings** — the task-group default
+would turn one flaky provider into a total outage.
+
+Not yet done: no gateway route. The engine is reachable from code, not HTTP.
 
 ## Next — agreed 2026-08-06
 

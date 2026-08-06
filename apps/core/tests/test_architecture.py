@@ -60,12 +60,28 @@ SOURCE = Path(__file__).resolve().parents[1] / "src" / "saivio_core"
 SUBSTRATE = ("egress", "authz", "audit", "security", "observability", "execution", "config")
 
 #: What the substrate is forbidden to import.
-UPWARD = ("saivio_core.capabilities", "saivio_core.gateway", "saivio_core.runtime")
+UPWARD = (
+    "saivio_core.capabilities",
+    "saivio_core.gateway",
+    "saivio_core.runtime",
+    "saivio_core.workflow",
+)
 
-#: The only names outside ``capabilities/`` may import from it. The registry and
-#: the package, never an individual provider.
+#: The only names outside ``capabilities/`` may import from it. The registry, the
+#: package, and the adapter standard - never an individual provider.
+#:
+#: ``adapter`` was added when the workflow engine needed ``Verdict``. It belongs
+#: here because the invariant this rule protects is "adding a provider changes
+#: zero lines outside ``capabilities/``", and importing ``adapter`` preserves it:
+#: a fourth provider does not touch the adapter, it *conforms* to it. Importing
+#: ``url_reputation`` would break the invariant; importing the shared vocabulary
+#: every provider speaks does not.
 PERMITTED_CAPABILITY_IMPORTS = frozenset(
-    {"saivio_core.capabilities", "saivio_core.capabilities.registry"}
+    {
+        "saivio_core.capabilities",
+        "saivio_core.capabilities.registry",
+        "saivio_core.capabilities.adapter",
+    }
 )
 
 
@@ -131,6 +147,18 @@ def test_capabilities_do_not_import_the_gateway() -> None:
     """
     offenders: list[str] = []
     for path in _modules("capabilities"):
+        for module in _imports(path):
+            if module.startswith(("saivio_core.gateway", "saivio_core.runtime")):
+                offenders.append(f"{path.relative_to(SOURCE)} imports {module}")
+    assert not offenders, offenders
+
+
+def test_the_workflow_engine_cannot_import_the_gateway() -> None:
+    """The engine orchestrates capabilities; it must not be able to reach the
+    session token or the HTTP scope. It receives an ``ExecutionContext`` and a
+    ``Dispatcher``, which is everything it legitimately needs."""
+    offenders: list[str] = []
+    for path in _modules("workflow"):
         for module in _imports(path):
             if module.startswith(("saivio_core.gateway", "saivio_core.runtime")):
                 offenders.append(f"{path.relative_to(SOURCE)} imports {module}")
@@ -216,7 +244,7 @@ def test_only_one_module_mints_correlation_ids() -> None:
     wrong. So the rule is enforced here rather than in review.
     """
     offenders: list[str] = []
-    for package in (*SUBSTRATE, "capabilities", "gateway", "runtime"):
+    for package in (*SUBSTRATE, "capabilities", "gateway", "runtime", "workflow"):
         for path in _modules(package):
             if path == CORRELATION_ORIGIN:
                 continue
@@ -340,7 +368,7 @@ def test_no_caller_supplied_value_reaches_the_journal() -> None:
     This was the last major rule held by review alone.
     """
     offenders: list[str] = []
-    for package in (*SUBSTRATE, "capabilities", "gateway", "runtime"):
+    for package in (*SUBSTRATE, "capabilities", "gateway", "runtime", "workflow"):
         for path in _modules(package):
             for field in _tainted_log_fields(path):
                 offenders.append(f"{path.relative_to(SOURCE)}: {field}")
