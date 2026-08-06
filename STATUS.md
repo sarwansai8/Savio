@@ -469,6 +469,37 @@ The workflow engine, artifact store and capability contract are **stable**. No
 new infrastructure unless a capability proves it is needed. From here the work is
 capabilities, workflows and user experience.
 
+### Outcome states — a third category, decided 2026-08-06 (Sai)
+
+A capability outcome is one of three things, not two:
+
+1. **Failed** — timeout, unavailable, parse error. R1 applies: inconclusive.
+2. **Succeeded with fresh evidence.**
+3. **Succeeded with stale evidence.** New. Introduced by local GeoIP.
+
+Category 3 is the dangerous one precisely because it is a success. R1 cannot see
+it, the workflow does not fail, and the answer is confident and possibly wrong.
+So the *age* of the evidence travels with it, and policy can act on it later
+without the engine changing.
+
+**One consistency point, applying decision 3 to itself.** In the proposed shape:
+
+```json
+{"database_age_days": 47, "database_build_date": "2026-06-20", "freshness": "stale"}
+```
+
+`database_age_days` and `database_build_date` are **facts** — the file says so.
+`freshness: "stale"` is a **derived judgement**: it is a threshold applied to the
+age, and nothing in the database asserts it. That is the same category as
+`hosting_provider`, which we just agreed must be attributed rather than presented
+as raw provider data.
+
+Two consequences. The threshold is Saivio's opinion and should say so. And it is
+a tuned constant, so it does not get shipped without being measured against real
+GeoLite2 release cadence — the project has been bitten by an unmeasured threshold
+before. Recommendation: emit the facts unconditionally, and treat any
+`freshness` label as a separate, attributed, measured classification.
+
 ### Sprint 1 — decided 2026-08-06 (Sai)
 
 All three findings below were raised before implementation and **ratified**. They
