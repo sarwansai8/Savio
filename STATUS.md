@@ -469,6 +469,34 @@ The workflow engine, artifact store and capability contract are **stable**. No
 new infrastructure unless a capability proves it is needed. From here the work is
 capabilities, workflows and user experience.
 
+### Sprint 1 — findings recorded before implementation
+
+Three things worth knowing before GeoIP and WHOIS are written, each of which
+changes the plan rather than decorating it.
+
+**1. WHOIS should almost certainly be RDAP.** Classic WHOIS is a plaintext
+protocol on port 43 — the same problem DNS had, and the same answer applies.
+RDAP is its HTTPS successor, returns JSON rather than free text that has to be
+scraped per-registrar, and would inherit the whole transport stack (breaker,
+retry, metrics, timeouts) exactly as DoH did. Registry WHOIS output is also
+unstructured and varies by TLD, so an RDAP client is *less* code, not more.
+
+**2. GeoIP may not need egress at all.** MaxMind GeoLite2 ships as a local
+database file. A local lookup would make `geoip` the first capability that is
+genuinely `READ_ONLY` / `EgressClass.NONE` while still being useful — nothing
+leaves the machine, which is the strongest possible fit for the local-first
+claim. The trade is a database file to distribute and refresh. An API version
+would be `ACTIVE_SCAN` / `METADATA` like the others. **This is a decision for
+Sai, not a default to pick.**
+
+**3. `geo.hosting_provider` is a judgement, not a fact.** Every other proposed
+artifact (country, city, ASN, organisation) is something the database states.
+"Is this a hosting provider?" is a classification derived from the ASN, and the
+facts/opinions split has been load-bearing all session. Either it comes from a
+provider that asserts it — in which case it is that provider's opinion and
+belongs in evidence with attribution — or Saivio derives it, in which case
+Saivio is the source and should say so.
+
 ### Merge checklist for a new capability
 
 Recorded with an honest column, because a checklist whose items are all "trust
