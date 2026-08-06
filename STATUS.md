@@ -409,12 +409,26 @@ open item in ADR-004 §10 and is now closed by `capability.completed`.
 
 ### Open — needs your ratification, not my edit
 
-The spec asked that audit records include `correlation_id`. `FIELD_ORDER` in
-`audit/canonical.py` has no such field, and adding one changes the hashed payload
-and therefore every chain computed after it. ADR-003 §9 already reasoned about
-exactly this cost for `chain_id`. So this is a proposed ADR-003 row for you to
-ratify, not an additive edit I should make quietly. Correlation is currently
-traceable through the journal, which is not hash-chained.
+The spec asked that audit records include `correlation_id`. Recorded as a
+proposed **ADR-003 v3 → v4** row rather than implemented.
+
+I first wrote here that adding the field "changes the hashed payload and
+therefore every chain after it". That was imprecise, and the imprecision mattered.
+Measured against the real `canonical_payload`, which requires every declared
+field to be present:
+
+```
+old record, v2 verifier: ValueError: missing required field(s): ['correlation_id']
+```
+
+Historical records do not hash *differently* — they become **unverifiable**, which
+is indistinguishable from tampering. The migration therefore needs the format-tag
+dispatch that §6.1 was designed for (`AUDITv1` and `AUDITv2` field orders selected
+by the record's own tag), not a field append.
+
+My recommendation in the ADR: accept the intent, defer the cutover until a second
+format-affecting change makes the version bump worth spending. Correlation stays
+traceable through the journal meanwhile, which is not hash-chained.
 
 ## Next — agreed 2026-08-06
 

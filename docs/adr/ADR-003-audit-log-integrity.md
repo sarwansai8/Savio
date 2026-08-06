@@ -290,3 +290,90 @@ to the target's bytes for exactly the same reason it applies to the record's.
 
 Consequently v2 logs remain valid and verifiable, which is why this is a
 clarification-plus-transport row rather than a format version bump.
+
+---
+
+## Proposed Change Log — v3 → v4 (NOT RATIFIED)
+
+Raised while implementing correlation identifiers (D1). **Nothing has been
+implemented.** Unlike the v2 → v3 row, there is no live correctness bug forcing
+the change, so the code stays as it is until this is accepted or rejected.
+
+**Ordering note:** this proposal sits on top of v3, which is itself unratified.
+If v3 is rejected the row below is unaffected — they touch different things
+(`target_hash`'s input encoding versus `FIELD_ORDER`'s membership) — but the
+version numbers would need renaming.
+
+| # | Change | Origin |
+|---|---|---|
+| 6 | `correlation_id` added to the canonical payload, with the record's `format` tag selecting which `FIELD_ORDER` a verifier applies | Sai, raised from the D1 correlation work |
+
+### What problem this solves
+
+An audit record answers *what was done*. The journal answers *what happened
+during this request*. Today the only join between them is the timestamp, which is
+ambiguous under concurrency — two requests inside the same microsecond are
+indistinguishable, and that is precisely the situation an investigator is in when
+something has gone wrong at load.
+
+`correlation_id` is already carried on `ExecutionContext` and already reaches the
+journal, the response and the vendor. The audit log is the one place it stops.
+
+### The cost, measured rather than assumed
+
+The naive migration is "append the field to `FIELD_ORDER`". Executed against the
+real `canonical_payload`, which requires every declared field to be present
+(§6.2 — a missing key and a null key must not hash alike):
+
+```
+v1 digest, v1 verifier:  sha256:ef59b05d9a9d99...
+old record, v2 verifier: ValueError: Audit record is missing required field(s): ['correlation_id']
+```
+
+So the consequence is **not** that historical digests change. It is that every
+historical record becomes *unverifiable* — the verifier refuses it before
+reaching a hash comparison. A log whose older half cannot be checked at all is a
+worse outcome than one whose older half hashes differently, because the failure
+is indistinguishable from tampering.
+
+This is the same reasoning §9 used to reserve `chain_id` up front, now confirmed
+by execution rather than inference.
+
+### The migration this requires
+
+`format` already lives *inside* the hashed payload (§6.1, v1 → v2 row 2)
+specifically so that one verifier can read two formats and a tag cannot be
+rewritten to force a weaker path. That mechanism is what makes this affordable:
+
+1. Introduce `FORMAT_V2 = "AUDITv2"` alongside `FORMAT_V1`.
+2. The verifier selects the field order from the record's own `format` tag —
+   `AUDITv1` keeps the fifteen-field order, `AUDITv2` uses the sixteen-field one.
+3. The writer emits `AUDITv2` from the cutover forward. Records before it are
+   never rewritten.
+4. The chain is unbroken across the boundary: `previous_hash` links a v2 record
+   to a v1 record's hash exactly as before, because the link is a digest, not a
+   format.
+
+Cost: the verifier carries two field orders permanently, and a test must assert
+that a chain containing both formats verifies end to end. That is the honest
+price, and it is the price the format tag was added to make payable.
+
+### Open questions for ratification
+
+1. **Is a caller-influenceable value acceptable inside the hash chain?** The
+   inbound `X-Correlation-ID` is UUID-validated and replaced when unusable, so
+   the field is structurally constrained — but its *value* can be chosen by the
+   caller. Two records could deliberately be given the same id. That does not
+   weaken the chain (the digest still covers it), but it means the field cannot
+   be treated as a unique key.
+2. **Should it be nullable?** Not every audit record originates from a gateway
+   request; a startup or shutdown record has no correlation. `null` is honest for
+   those and hashes distinctly from any id.
+3. **Is v2 the right moment?** Bumping the format once, for several changes at
+   once, is cheaper than bumping it twice. If any other field is likely within
+   the next few months, they should land together.
+
+Recommendation: accept the intent, defer the cutover until either a second
+format-affecting change is identified or the first real investigation makes the
+timestamp join actually painful. The mechanism is proven; spending the version
+bump on one field now forecloses batching it later.
