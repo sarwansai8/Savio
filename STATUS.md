@@ -120,6 +120,7 @@ nobody re-measures; a failing test is noticed on the commit that causes it.
 | N2 — Target transport | Fixed. Percent-encoded UTF-8, decoded once. **ADR-003 v3 row awaits ratification** |
 | N3 — Scope enforcement | Fixed, and it exposed a fail-open branch in `authorize()` |
 | CQS — Capability Quality Standard | Executable, not a document: `registry.py` refuses bad contracts at import; `test_contracts.py` parametrises over every row |
+| ADR-004 — Capability and transport architecture | Written, **awaiting ratification**. Claims verified against code |
 | CI/CD | Written, unverified until first GitHub run |
 
 ## Agreed next sequence (2026-08-05)
@@ -291,6 +292,18 @@ to approve.
 
 ## Awaiting your ratification
 
+**ADR-004 — Capability and Transport Architecture.** Written after the second
+provider validated the abstraction rather than before, so it documents decisions
+that have been exercised. Every factual claim in it was checked against the code
+rather than recalled: 15 assertions verified, 0 wrong.
+
+Its central principle, which you named and I would put at the top of any summary:
+**operational failures are values, programming failures are exceptions.**
+
+Section 10 is the honest half - correlation IDs, capability-level telemetry, D1
+workflow ceilings, exact-match-only scope, the unverified vendor seam, and
+reputation thresholds that are policy rather than measurement.
+
 **ADR-003 v2 → v3, row 5.** `target_hash` is now defined as SHA-256 over the
 NFC-normalised UTF-8 encoding of the decoded target, and the transport is
 specified as percent-encoded UTF-8 decoded once at the boundary. Written into
@@ -348,7 +361,7 @@ Two items from the proposed capability list carry more than a tier:
 - Vision: `docs/01_product/VISION.md`
 - Parking lot: `docs/01_product/FUTURE-RESEARCH.md` (nothing leaves it by enthusiasm)
 - Working agreement: `docs/02_architecture/ENGINEERING.md` (ratified)
-- Decisions: `docs/adr/ADR-001`, `docs/adr/ADR-002`, `docs/adr/ADR-003`
+- Decisions: `docs/adr/ADR-001`, `docs/adr/ADR-002`, `docs/adr/ADR-003`, `docs/adr/ADR-004`
 - Plan: `docs/02_architecture/M2-IMPLEMENTATION-CHECKLIST.md`
 - Tests: `docs/08_testing/TESTPLAN-M2-boundary.md`
 - Reviews: `docs/reviews/`
