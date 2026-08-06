@@ -469,6 +469,35 @@ The workflow engine, artifact store and capability contract are **stable**. No
 new infrastructure unless a capability proves it is needed. From here the work is
 capabilities, workflows and user experience.
 
+## Provenance rule — project-wide, adopted 2026-08-06 (Sai)
+
+**Every value in the system must answer: who says this?** Three valid answers,
+and a value that fits none of them probably does not belong in the model.
+
+| Source | Examples |
+|---|---|
+| **Provider fact** | ASN, country, MX records, database build date, a vendor's verdict |
+| **Saivio inference** | risk assessment, "database appears stale", "hosting provider", any threshold |
+| **User input** | target, requested workflow, voice transcript |
+
+### First application, which finds an existing gap
+
+Applying the rule to today's own output: the response says
+
+```json
+{"risk": "inconclusive", "reason": "not_all_sources_answered"}
+```
+
+with no source marker. `risk` is **Saivio's inference** — it is the aggregator's
+conclusion, not anything a provider said — and a reader could reasonably take
+`risk: malicious` for a provider verdict. The per-step `verdict` values *are*
+provider facts and sit in the same payload, undifferentiated.
+
+That is the rule doing its job on its first use. The fix is a response-shape
+change, not an engine change, so it can land in Sprint 1 against the frozen
+contracts: attribute the aggregate to Saivio, leave step verdicts attributed to
+their providers.
+
 ### Outcome states — a third category, decided 2026-08-06 (Sai)
 
 A capability outcome is one of three things, not two:
