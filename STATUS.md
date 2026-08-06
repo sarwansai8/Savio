@@ -588,6 +588,25 @@ GeoLite2 release cadence — the project has been bitten by an unmeasured thresh
 before. Recommendation: emit the facts unconditionally, and treat any
 `freshness` label as a separate, attributed, measured classification.
 
+### Task triage — adopted 2026-08-06 (Sai)
+
+External dependencies stop *a task*, never *the sprint*.
+
+| | Meaning | Currently |
+|---|---|---|
+| **Green** | start now | **RDAP**, threat intel, file-hash reputation, dashboard/timeline UI |
+| **Yellow** | needs credentials — build interfaces, contracts and tests, integrate when the key arrives | GeoIP (MaxMind), VirusTotal, AbuseIPDB |
+| **Red** | blocked on Sai, must not stall other work | push to GitHub, Windows CI, MaxMind account |
+
+**Sprint 1 Task 1 is now RDAP**, not GeoIP. GeoIP moves to Sprint 1.5 and slots
+into the already-frozen contracts once a database exists.
+
+**GeoIP's blocker, measured 2026-08-06:** no `maxminddb` or `geoip2` installed and
+no `.mmdb` anywhere in the tree. GeoLite2 needs a MaxMind account and licence key;
+the database is ~60MB and cannot live in git. So its location is configuration and
+its refresh is an operational task — the first capability whose *deployment* has
+moving parts, which is worth designing rather than discovering.
+
 ### Sprint 1 — decided 2026-08-06 (Sai)
 
 All three findings below were raised before implementation and **ratified**. They
