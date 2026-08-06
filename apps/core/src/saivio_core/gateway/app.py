@@ -36,10 +36,13 @@ from saivio_core.authz.caller import CALLER_HEADER
 from saivio_core.authz.confirmation import AlreadyUsedError, WrongCallerError
 from saivio_core.capabilities.registry import (
     CapabilityContract,
+    CapabilityDependencies,
     build_dispatcher,
     contracts,
     declare_routes,
 )
+from saivio_core.config import Settings
+from saivio_core.egress import EgressClient
 from saivio_core.execution import (
     Dispatcher,
     ExecutionRequest,
@@ -180,6 +183,8 @@ def create_app(
     journal: Journal | None = None,
     dispatcher: Dispatcher | None = None,
     capability_contracts: tuple[CapabilityContract, ...] | None = None,
+    egress: EgressClient | None = None,
+    settings: Settings | None = None,
 ) -> FastAPI:
     """Build the ASGI application with the boundary already in front of it.
 
@@ -194,7 +199,16 @@ def create_app(
     confirmation_store = confirmations if confirmations is not None else ConfirmationStore()
     telemetry = journal if journal is not None else NullJournal()
     contract_rows = capability_contracts if capability_contracts is not None else contracts()
-    execution = dispatcher if dispatcher is not None else build_dispatcher(contract_rows)
+    if dispatcher is not None:
+        execution = dispatcher
+    else:
+        # Built here so the client's connection pool and the breaker's health
+        # state live for the process, not for one request.
+        dependencies = CapabilityDependencies(
+            client=egress if egress is not None else EgressClient(journal=journal),
+            settings=settings if settings is not None else Settings(),
+        )
+        execution = build_dispatcher(dependencies, contract_rows)
 
     app = FastAPI(
         title="Saivio sidecar",

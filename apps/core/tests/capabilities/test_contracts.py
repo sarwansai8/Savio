@@ -14,20 +14,98 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from saivio_core.authz import EgressClass, RiskTier
-from saivio_core.capabilities import build_dispatcher, contracts
+from saivio_core.capabilities import contracts
 from saivio_core.capabilities.registry import (
     MAX_CAPABILITY_TIMEOUT_SECONDS,
     CapabilityContract,
     CapabilityContractError,
+    CapabilityDependencies,
 )
-from saivio_core.execution import Dispatcher, ExecutionRequest, ExecutionStatus
+from saivio_core.capabilities.registry import build_dispatcher as _build
+from saivio_core.config import CapabilitySettings, Secret, Settings
+from saivio_core.egress import EgressClient
+from saivio_core.execution import Dispatcher, ExecutionRequest, ExecutionStatus, Executor
 
 ALL = contracts()
+
+
+def _deps(settings: Settings | None = None) -> CapabilityDependencies:
+    """Dependencies for building executors under test.
+
+    A real ``EgressClient`` rather than a stub: constructing one opens no
+    connections, and using the real type means a factory that mishandles it fails
+    here rather than in production.
+    """
+    return CapabilityDependencies(
+        client=EgressClient(), settings=settings if settings is not None else Settings()
+    )
+
+
+def build_dispatcher(rows: Any = None, settings: Settings | None = None) -> Dispatcher:
+    """Local helper so every test below reads the same as before the factory
+    change - the dependency plumbing is not what these tests are about."""
+    return _build(_deps(settings), rows)
+
+
+class _StubProvider(BaseHTTPRequestHandler):
+    """A minimal reputation service.
+
+    A network capability cannot succeed without one, and without a success the
+    evidence-shape check below would silently skip for every future network
+    capability - the exact rot ``test_every_contract_has_a_representative_input``
+    exists to prevent. So the standard supplies a server rather than lowering the
+    bar.
+    """
+
+    def do_GET(self) -> None:
+        payload = json.dumps({"verdict": "clean"}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *_args: Any) -> None:
+        """Silence."""
+
+
+@pytest.fixture(scope="module")
+def stub_provider() -> Iterator[str]:
+    httpd = HTTPServer(("127.0.0.1", 0), _StubProvider)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def _settings_for(contract: CapabilityContract, endpoint: str) -> Settings:
+    """Configuration a capability needs to be exercisable, if any."""
+    if contract.capability.egress is EgressClass.NONE:
+        return Settings()
+    return Settings(
+        capabilities={
+            contract.capability.id: CapabilitySettings(
+                capability_id=contract.capability.id,
+                secret=Secret("stub-key-value", name="SAIVIO_STUB_API_KEY"),
+                endpoint=endpoint,
+                timeout_seconds=2.0,
+            )
+        }
+    )
 
 
 def _ids(rows: tuple[CapabilityContract, ...]) -> list[str]:
@@ -115,6 +193,17 @@ def test_capability_id_is_namespaced(contract: CapabilityContract) -> None:
 # --- wiring completeness ---------------------------------------------------
 
 
+def test_the_built_executor_implements_the_protocol(contract: CapabilityContract) -> None:
+    """The check that used to live in ``__post_init__``.
+
+    It could not stay there once contracts held a factory instead of an instance -
+    but dropping it would mean a capability whose factory returns the wrong thing
+    fails at its first request instead of at build time.
+    """
+    executor = contract.executor_factory(_deps())
+    assert isinstance(executor, Executor), f"{contract.capability.id} is not an Executor"
+
+
 def test_every_contract_is_dispatchable(contract: CapabilityContract) -> None:
     assert contract.capability.id in build_dispatcher().registered()
 
@@ -138,7 +227,9 @@ def test_ids_are_unique() -> None:
 # --- the evidence contract, checked by running the thing -------------------
 
 
-def test_evidence_matches_the_declared_shape(contract: CapabilityContract, tmp_path: Path) -> None:
+def test_evidence_matches_the_declared_shape(
+    contract: CapabilityContract, tmp_path: Path, stub_provider: str
+) -> None:
     """The declaration is only worth having if it matches reality.
 
     Without this, ``evidence_keys`` is documentation - and a capability could
@@ -149,13 +240,16 @@ def test_evidence_matches_the_declared_shape(contract: CapabilityContract, tmp_p
     if request is None:
         pytest.skip(f"no representative input defined for {contract.capability.id}")
 
-    result = asyncio.run(build_dispatcher().dispatch(request))
+    settings = _settings_for(contract, stub_provider)
+    result = asyncio.run(build_dispatcher(settings=settings).dispatch(request))
     assert result.status is ExecutionStatus.SUCCEEDED, result.detail
     assert result.data is not None
     assert frozenset(result.data) == contract.evidence_keys
 
 
-def test_evidence_values_are_scalars(contract: CapabilityContract, tmp_path: Path) -> None:
+def test_evidence_values_are_scalars(
+    contract: CapabilityContract, tmp_path: Path, stub_provider: str
+) -> None:
     """Evidence crosses a JSON boundary and may reach a log. A nested structure
     is where something unintended hides, which is the same reason journal fields
     are scalars only."""
@@ -163,7 +257,8 @@ def test_evidence_values_are_scalars(contract: CapabilityContract, tmp_path: Pat
     if request is None:
         pytest.skip(f"no representative input defined for {contract.capability.id}")
 
-    result = asyncio.run(build_dispatcher().dispatch(request))
+    settings = _settings_for(contract, stub_provider)
+    result = asyncio.run(build_dispatcher(settings=settings).dispatch(request))
     assert result.data is not None
     for key, value in result.data.items():
         assert isinstance(value, str | int | float | bool | None), f"{key} is {type(value)}"
@@ -194,6 +289,8 @@ def _representative_request(
         target = tmp_path / "sample.bin"
         target.write_bytes(b"contract sample")
         return ExecutionRequest(contract.capability.id, target=str(target))
+    if contract.capability.id == "url.reputation.domain":
+        return ExecutionRequest(contract.capability.id, target="https://example.com/page?q=1")
     return None
 
 
@@ -216,7 +313,7 @@ def _row(**overrides: object) -> CapabilityContract:
     base = ALL[0]
     fields: dict[str, object] = {
         "capability": base.capability,
-        "executor": base.executor,
+        "executor_factory": base.executor_factory,
         "method": base.method,
         "path": base.path,
         "timeout": base.timeout,
@@ -235,7 +332,7 @@ def _row(**overrides: object) -> CapabilityContract:
         ({"timeout": -1.0}, "negative deadline"),
         ({"timeout": MAX_CAPABILITY_TIMEOUT_SECONDS + 1}, "over the ceiling"),
         ({"evidence_keys": frozenset()}, "undeclared output shape"),
-        ({"executor": object()}, "does not implement async run"),
+        ({"executor_factory": "not callable"}, "factory is not callable"),
     ],
 )
 def test_bad_contracts_are_refused(overrides: dict[str, object], because: str) -> None:

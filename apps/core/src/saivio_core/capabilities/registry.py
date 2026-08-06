@@ -29,16 +29,23 @@ from typing import TYPE_CHECKING
 
 from saivio_core.authz import Capability, CapabilityRegistry, RiskTier
 from saivio_core.capabilities.file_hash import FILE_HASH_CAPABILITY, FileHashExecutor
+from saivio_core.capabilities.url_reputation import (
+    URL_REPUTATION_DOMAIN,
+    DomainReputationExecutor,
+)
+from saivio_core.config import Settings
+from saivio_core.egress import EgressClient
 from saivio_core.execution import Dispatcher, Executor
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
 __all__ = [
     "CONTRACTS",
     "MAX_CAPABILITY_TIMEOUT_SECONDS",
     "CapabilityContract",
     "CapabilityContractError",
+    "CapabilityDependencies",
     "build_dispatcher",
     "contracts",
     "declare_routes",
@@ -64,11 +71,36 @@ class CapabilityContractError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class CapabilityDependencies:
+    """What an executor may be given at construction.
+
+    Introduced by the first capability that needed anything: ``file.hash`` holds
+    no state, but a reputation lookup needs a connection pool and the
+    configuration that supplies its key. Both are process-lifetime objects - the
+    client owns a pool, the breaker inside it owns cross-request health - so
+    building either per execution would discard both.
+
+    A single struct rather than loose arguments so that adding a dependency later
+    does not change every factory signature.
+    """
+
+    client: EgressClient
+    settings: Settings
+
+
+@dataclass(frozen=True, slots=True)
 class CapabilityContract:
     """Everything that must be true about a capability before it can be served."""
 
     capability: Capability
-    executor: Executor
+    #: Builds the executor, rather than being one.
+    #:
+    #: Changed when the first network capability arrived. An instance constructed
+    #: at import cannot receive a connection pool that does not exist yet, and the
+    #: alternatives were worse: a module-level client would be global mutable
+    #: state, and a per-execution client would throw away connection reuse and
+    #: breaker state on every call.
+    executor_factory: Callable[[CapabilityDependencies], Executor]
     method: str
     path: str
     timeout: float
@@ -98,9 +130,9 @@ class CapabilityContract:
                 f"{self.capability.id!r}: declares no evidence keys. A capability "
                 "whose output shape is undeclared cannot be consumed safely."
             )
-        if not isinstance(self.executor, Executor):
+        if not callable(self.executor_factory):
             raise CapabilityContractError(
-                f"{self.capability.id!r}: executor does not implement `async run`."
+                f"{self.capability.id!r}: executor_factory is not callable."
             )
         # ADR-002 §6. Restating the rule at the contract boundary rather than
         # trusting the descriptor: this is the layer that decides what becomes
@@ -116,7 +148,8 @@ class CapabilityContract:
 CONTRACTS: tuple[CapabilityContract, ...] = (
     CapabilityContract(
         capability=FILE_HASH_CAPABILITY,
-        executor=FileHashExecutor(),
+        # Ignores its dependencies: hashing a local file needs nothing but a path.
+        executor_factory=lambda _deps: FileHashExecutor(),
         method="POST",
         path="/v1/file/hash",
         # Well under the ceiling. A local read that has not finished in 30s is
@@ -124,6 +157,22 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
         # in both cases a timeout the user can retry beats an open request.
         timeout=30.0,
         evidence_keys=frozenset({"algorithm", "digest", "size_bytes", "path", "modified_at"}),
+    ),
+    CapabilityContract(
+        capability=URL_REPUTATION_DOMAIN,
+        executor_factory=lambda deps: DomainReputationExecutor(
+            client=deps.client, settings=deps.settings
+        ),
+        method="POST",
+        path="/v1/url/reputation/domain",
+        # Shorter than file.hash. A reputation lookup is advisory, and a user
+        # waiting on a page-safety answer is better served by a fast "could not
+        # check" than a slow one. The provider's own retry budget is 8s, so this
+        # leaves room for it plus the parse.
+        timeout=15.0,
+        evidence_keys=frozenset(
+            {"verdict", "domain", "provider", "sent", "withheld", "latency_ms"}
+        ),
     ),
 )
 
@@ -164,11 +213,19 @@ def contracts() -> tuple[CapabilityContract, ...]:
     return CONTRACTS
 
 
-def build_dispatcher(rows: Iterable[CapabilityContract] | None = None) -> Dispatcher:
-    """A dispatcher with every contract's executor registered under its deadline."""
+def build_dispatcher(
+    dependencies: CapabilityDependencies,
+    rows: Iterable[CapabilityContract] | None = None,
+) -> Dispatcher:
+    """A dispatcher with every contract's executor built and registered.
+
+    ``dependencies`` is required rather than defaulted. A default would mean
+    constructing a connection pool as a side effect of importing a module, and
+    the first caller to forget it would get a client nobody closes.
+    """
     dispatcher = Dispatcher()
     for row in rows if rows is not None else CONTRACTS:
-        dispatcher.register(row.capability, row.executor, timeout=row.timeout)
+        dispatcher.register(row.capability, row.executor_factory(dependencies), timeout=row.timeout)
     return dispatcher
 
 
