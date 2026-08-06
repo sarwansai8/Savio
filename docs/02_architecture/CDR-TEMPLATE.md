@@ -68,6 +68,30 @@ Where the answer is not "nothing", the age is a **fact** the capability reports.
 Any "stale" *label* is a threshold, therefore a Saivio inference, therefore
 attributed and measured — never a constant picked by feel.
 
+### A live API is not the same as a live answer
+
+The tempting shortcut is "we query it every time, so nothing goes stale." That
+confuses the **transport** with the **answer**. The real question is whether the
+answer is *computed now* or *looked up from something the provider computed
+earlier*.
+
+| Capability | Transport | Answer | Stale? |
+|---|---|---|---|
+| `dns.resolve` | live | authoritative now, carries a TTL | no |
+| `rdap.lookup` | live | registration dates — facts that do not decay | no (but its *bootstrap map* does) |
+| `geoip` | local file | a snapshot someone shipped | **yes** |
+| **threat intelligence** | live | **the vendor's stored scan result** | **yes** |
+
+Threat intel is the trap. VirusTotal answers instantly and returns a verdict from
+an analysis that may be months old — a "clean" from a scan performed before the
+sample was weaponised is the confidently-wrong case in its purest form. Querying
+live moved the staleness from our cache into the vendor's database; it did not
+remove it, and it is now age we do not control and will not see unless we ask.
+
+So any provider exposing an analysis timestamp (`last_analysis_date` and its
+equivalents) must carry it into evidence. A verdict without a date is an
+assertion without a time, and R1 cannot help — the lookup succeeded.
+
 ## 9. Tests
 Provider Standard, CQS, workflow, timeline. Plus anything specific to this
 capability's failure modes. State which are new versus inherited.
