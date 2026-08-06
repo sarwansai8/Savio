@@ -47,16 +47,10 @@ import json
 from typing import Any
 
 from saivio_core.authz import Capability, EgressClass, RiskTier
+from saivio_core.capabilities.adapter import Verdict, reason_for
 from saivio_core.capabilities.url_scope import EgressLevel, UrlRefusedError, strip_for_egress
 from saivio_core.config import CapabilitySettings, Settings
-from saivio_core.egress import (
-    BreakerPolicy,
-    EgressClient,
-    EgressOutcome,
-    EgressResponse,
-    ProviderContract,
-    RetryPolicy,
-)
+from saivio_core.egress import BreakerPolicy, EgressClient, ProviderContract, RetryPolicy
 from saivio_core.execution import ExecutionRequest, ExecutionResult, ExecutionStatus
 
 __all__ = [
@@ -90,24 +84,6 @@ REPUTATION_PROVIDER = ProviderContract(
     breaker=BreakerPolicy(failure_threshold=5, cooldown_seconds=30.0),
     timeout_seconds=5.0,
 )
-
-
-class Verdict:
-    """The only verdicts this capability will report.
-
-    Strings rather than an enum because they cross into evidence, which is
-    scalars-only. Declared here so a vendor adapter cannot invent a fourth value
-    that consumers have never seen.
-    """
-
-    MALICIOUS = "malicious"
-    SUSPICIOUS = "suspicious"
-    CLEAN = "clean"
-    #: The vendor answered but expressed no opinion. Distinct from CLEAN: "we have
-    #: never seen this domain" is not "we checked and it is fine".
-    UNKNOWN = "unknown"
-
-    ALL = frozenset({MALICIOUS, SUSPICIOUS, CLEAN, UNKNOWN})
 
 
 class DomainReputationExecutor:
@@ -150,7 +126,7 @@ class DomainReputationExecutor:
         if not response.succeeded:
             # Every non-success is inconclusive. Mapping any of them to a verdict
             # would be the failure this capability is most able to cause.
-            return _unavailable(request.capability_id, _reason_for(response))
+            return _unavailable(request.capability_id, reason_for(response))
 
         verdict = _verdict_from(response.body)
         if verdict is None:
@@ -179,27 +155,6 @@ def _lookup_path(settings: CapabilitySettings, host: str) -> str:
     """
     del settings  # reserved for vendors that key the path on account or version
     return f"/domains/{host}"
-
-
-def _reason_for(response: EgressResponse) -> str:
-    """A stable category for a failed lookup.
-
-    Distinct reasons rather than one "failed", because they lead to different
-    user actions: configure a key, wait for a quota window, check the network, or
-    try again later.
-    """
-    if response.outcome is EgressOutcome.NOT_CONFIGURED:
-        return "not_configured"
-    if response.outcome is EgressOutcome.CIRCUIT_OPEN:
-        return "provider_unhealthy"
-    if response.outcome is EgressOutcome.RATE_LIMITED:
-        return "rate_limited"
-    if response.outcome is EgressOutcome.TIMED_OUT:
-        return "provider_timeout"
-    if response.outcome is EgressOutcome.CLIENT_ERROR:
-        # Almost always our key or our request, not the domain being looked up.
-        return "lookup_rejected"
-    return "provider_unavailable"
 
 
 def _verdict_from(body: str | None) -> str | None:

@@ -29,12 +29,18 @@ from typing import TYPE_CHECKING
 
 from saivio_core.authz import Capability, CapabilityRegistry, RiskTier
 from saivio_core.capabilities.file_hash import FILE_HASH_CAPABILITY, FileHashExecutor
+from saivio_core.capabilities.ip_reputation import (
+    IP_REPUTATION,
+    IP_REPUTATION_PROVIDER,
+    IpReputationExecutor,
+)
 from saivio_core.capabilities.url_reputation import (
+    REPUTATION_PROVIDER,
     URL_REPUTATION_DOMAIN,
     DomainReputationExecutor,
 )
 from saivio_core.config import Settings
-from saivio_core.egress import EgressClient
+from saivio_core.egress import EgressClient, ProviderContract
 from saivio_core.execution import Dispatcher, Executor
 
 if TYPE_CHECKING:
@@ -43,12 +49,14 @@ if TYPE_CHECKING:
 __all__ = [
     "CONTRACTS",
     "MAX_CAPABILITY_TIMEOUT_SECONDS",
+    "PROVIDERS",
     "CapabilityContract",
     "CapabilityContractError",
     "CapabilityDependencies",
     "build_dispatcher",
     "contracts",
     "declare_routes",
+    "providers",
 ]
 
 #: Ceiling on any capability's deadline.
@@ -174,7 +182,33 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
             {"verdict", "domain", "provider", "sent", "withheld", "latency_ms"}
         ),
     ),
+    CapabilityContract(
+        capability=IP_REPUTATION,
+        executor_factory=lambda deps: IpReputationExecutor(
+            client=deps.client, settings=deps.settings
+        ),
+        method="POST",
+        path="/v1/ip/reputation",
+        timeout=20.0,
+        evidence_keys=frozenset({"verdict", "address", "version", "provider", "latency_ms"}),
+    ),
 )
+
+
+#: Every external provider Saivio talks to. One row each, like CONTRACTS.
+#:
+#: Declared here rather than discovered by import side effect, so the provider
+#: standard in ``tests/capabilities/test_provider_standard.py`` can enumerate them.
+#: A provider absent from this tuple is a provider nothing in that file checks.
+PROVIDERS: tuple[ProviderContract, ...] = (
+    REPUTATION_PROVIDER,
+    IP_REPUTATION_PROVIDER,
+)
+
+
+def providers() -> tuple[ProviderContract, ...]:
+    """The declared providers. A function, so callers cannot rebind the tuple."""
+    return PROVIDERS
 
 
 def _validate_collection(rows: Iterable[CapabilityContract]) -> tuple[CapabilityContract, ...]:

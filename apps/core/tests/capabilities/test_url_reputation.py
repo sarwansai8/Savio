@@ -17,10 +17,10 @@ from typing import Any
 import pytest
 
 from saivio_core.authz import EgressClass, RiskTier
+from saivio_core.capabilities.adapter import Verdict
 from saivio_core.capabilities.url_reputation import (
     URL_REPUTATION_DOMAIN,
     DomainReputationExecutor,
-    Verdict,
     _verdict_from,
 )
 from saivio_core.config import CapabilitySettings, Secret, Settings

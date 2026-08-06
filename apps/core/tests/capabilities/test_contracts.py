@@ -68,7 +68,10 @@ class _StubProvider(BaseHTTPRequestHandler):
     """
 
     def do_GET(self) -> None:
-        payload = json.dumps({"verdict": "clean"}).encode("utf-8")
+        # Carries both adapters' shapes at once. A per-capability stub would mean
+        # the standard knows which provider it is serving, which is exactly the
+        # coupling these contracts exist to avoid.
+        payload = json.dumps({"verdict": "clean", "abuse_confidence": 3}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -291,6 +294,12 @@ def _representative_request(
         return ExecutionRequest(contract.capability.id, target=str(target))
     if contract.capability.id == "url.reputation.domain":
         return ExecutionRequest(contract.capability.id, target="https://example.com/page?q=1")
+    if contract.capability.id == "ip.reputation":
+        # A genuinely public address. Measured, not assumed: the RFC 5737
+        # documentation ranges (192.0.2/24, 198.51.100/24, 203.0.113/24) are all
+        # `is_private` in Python and the scoper correctly refuses them, which is
+        # how this test found my first choice was wrong.
+        return ExecutionRequest(contract.capability.id, target="8.8.8.8")
     return None
 
 

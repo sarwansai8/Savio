@@ -17,7 +17,12 @@ from saivio_core.capabilities.file_hash import (
     FileHashExecutor,
     HashOutcome,
 )
-from saivio_core.capabilities.registry import CapabilityContractError, build_dispatcher, contracts
+from saivio_core.capabilities.registry import (
+    CapabilityContractError,
+    build_dispatcher,
+    contracts,
+    providers,
+)
 
 __all__ = [
     "FILE_HASH_CAPABILITY",
@@ -26,4 +31,5 @@ __all__ = [
     "HashOutcome",
     "build_dispatcher",
     "contracts",
+    "providers",
 ]
