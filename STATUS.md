@@ -9,20 +9,25 @@ Living state of the repository. Updated when work completes, not in batches
 
 ## Current position
 
-**Milestone 2 complete, plus the transport stack and two capabilities.**
+**Milestone 2 complete, plus the transport stack and three capabilities.**
 Nothing is pushed.
 
 Verified (Linux, Python 3.10):
 
 ```
 RUFF             All checks passed!
-RUFF FORMAT      90 files already formatted
-MYPY STRICT      Success: no issues found in 90 source files
-PYTEST+COVERAGE  942 passed, 3 skipped - total coverage 98.37% (gate 90%)
+RUFF FORMAT      95 files already formatted
+MYPY STRICT      Success: no issues found in 95 source files
+PYTEST           992 passed, 3 skipped (109s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
-N2+N3 = 640 / 97.97%. Transport stack = 890 / 98.28%.
+N2+N3 = 640 / 97.97%. Transport stack = 890 / 98.28%. Provider #1 = 942 / 98.37%.
+Provider #2 = 979 / 98.15%.
+
+**Suite runtime is now 109s** and rising with each integration test that binds a
+real socket. Not a problem yet; worth watching, because a suite people stop
+running is a suite that stops catching things.
 
 **Two capabilities run end to end over a real socket:**
 
@@ -33,6 +38,7 @@ N2+N3 = 640 / 97.97%. Transport stack = 890 / 98.28%.
 |---|---|---|---|
 | `file.hash` | READ_ONLY | NONE | `POST /v1/file/hash` |
 | `url.reputation.domain` | ACTIVE_SCAN | METADATA | `POST /v1/url/reputation/domain` |
+| `ip.reputation` | ACTIVE_SCAN | METADATA | `POST /v1/ip/reputation` |
 
 Confirmation is the one stage still not in that path, because neither capability
 is MUTATING - D4 stays open by design.
@@ -61,6 +67,26 @@ what makes deferring it safe.
 **CI is UNVERIFIED** until it runs on GitHub. Four jobs: Ubuntu × 3.10/3.12/3.13,
 Windows gates, and a cross-platform audit fixture that closes TESTPLAN F14.
 
+## Extensibility record
+
+The architectural KPI, measured per provider. The "outside `capabilities/`"
+columns are the ones that matter: if either becomes non-zero, the abstraction is
+leaking before it becomes debt.
+
+| Provider | Files added | Files changed outside `capabilities/` | LOC outside | Contract rows | Notes |
+|---|---|---|---|---|---|
+| #1 `url.reputation.domain` | 2 | 2 (`gateway/app.py`, `registry.py`) | ~40 | 1 | Forced the executor **factory** change - an instance built at import cannot receive a connection pool |
+| #2 `ip.reputation` | 3 | **0** | **0** | 1 | Reused transport, retry, breaker, metrics, config unmodified |
+
+Provider #1's non-zero column is the honest number: it is the provider that
+*discovered* the boundary. #2 is the one that tested it.
+
+**The zero is enforced, not recorded.** `tests/test_architecture.py` asserts the
+invariant underneath it - nothing outside `capabilities/` may import a specific
+capability, and no substrate layer may import upward. Both guards were verified by
+planting a violation and confirming they fail. A number in a document is a number
+nobody re-measures; a failing test is noticed on the commit that causes it.
+
 ## Completed
 
 | Milestone / Step | State |
@@ -78,6 +104,9 @@ Windows gates, and a cross-platform audit fixture that closes TESTPLAN F14.
 | M2 Step 9 — First capability | Complete. `file.hash` reachable end to end, 77 tests |
 | Transport stack | Complete. config, egress, breaker, retry, metrics - all verified against real sockets |
 | Step 18 — `url.reputation.domain` | Complete. First egress capability. Vendor parse is the one unverified seam |
+| Step 19 — `ip.reputation` | Complete. Second provider, zero infrastructure change. Validated the abstraction |
+| Provider Adapter Standard | Executable, parametrised over `PROVIDERS` |
+| Architecture boundaries | Enforced by `tests/test_architecture.py`, both guards verified by planted violations |
 | N2 — Target transport | Fixed. Percent-encoded UTF-8, decoded once. **ADR-003 v3 row awaits ratification** |
 | N3 — Scope enforcement | Fixed, and it exposed a fail-open branch in `authorize()` |
 | CQS — Capability Quality Standard | Executable, not a document: `registry.py` refuses bad contracts at import; `test_contracts.py` parametrises over every row |
