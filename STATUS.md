@@ -469,6 +469,38 @@ The workflow engine, artifact store and capability contract are **stable**. No
 new infrastructure unless a capability proves it is needed. From here the work is
 capabilities, workflows and user experience.
 
+## ARCHITECTURE PHASE COMPLETE — 2026-08-06
+
+Frozen until production evidence says otherwise: workflow engine, stage
+scheduler, artifact store, aggregation precedence, timeline; capability,
+workflow and provider contracts; privilege derivation, correlation IDs, R8
+enforcement, audit boundary, Provider Standard, CQS.
+
+**The invariant to guard hardest:** privilege derivation must never become
+configurable. `workflow.tier = max(step.tier)` is a security guarantee;
+`workflow.tier = READ_ONLY` is the same line of code with the guarantee removed,
+and it will look like a reasonable simplification to whoever writes it.
+
+### Response model — one naming correction
+
+The agreed shape separates provenance correctly, but reuses one key across two
+vocabularies:
+
+```json
+{"assessment": {"source": "saivio", "verdict": "inconclusive"},
+ "provider_results": [{"provider": "VirusTotal", "verdict": "clean"}]}
+```
+
+`Verdict` is the closed provider vocabulary — `malicious`, `suspicious`,
+`clean`, `unknown`. `Risk` is Saivio's aggregate and includes `inconclusive`,
+which **no provider can ever express**: it means "we could not establish this",
+which is a statement about the investigation rather than the target.
+
+Using `verdict` for both collapses the distinction the provenance rule exists to
+draw, and does it at the exact point a client parses the response. Recommendation:
+`assessment.risk` for Saivio's conclusion, `verdict` reserved for providers. Two
+sources, two vocabularies, two key names.
+
 ## Provenance rule — project-wide, adopted 2026-08-06 (Sai)
 
 **Every value in the system must answer: who says this?** Three valid answers,
