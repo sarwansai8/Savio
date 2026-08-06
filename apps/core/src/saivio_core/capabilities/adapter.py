@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from saivio_core.egress import EgressOutcome, EgressResponse
 
-__all__ = ["Verdict", "reason_for"]
+__all__ = ["EVIDENCE_KEYS", "Verdict", "reason_for"]
 
 
 class Verdict:
@@ -62,3 +62,23 @@ def reason_for(response: EgressResponse) -> str:
         # Almost always our key or our request, not the thing being looked up.
         return "lookup_rejected"
     return "provider_unavailable"
+
+
+#: Fields every reputation-style capability reports, whatever it asked.
+#:
+#: Declared here so a fourth provider inherits the shape rather than inventing
+#: one, and so a consumer can read two providers' answers without branching on
+#: which it called.
+EVIDENCE_KEYS = frozenset({"verdict", "confidence", "provider", "latency_ms"})
+
+#: A provider that expresses no confidence reports ``None``, not zero.
+#:
+#: This distinction was a defect before it was a decision: ``ip.reputation``
+#: received an abuse score, mapped it to a verdict, and discarded the number - so
+#: a user asking "how sure?" got nothing, and a caller could not tell a
+#: barely-suspicious address from an overwhelmingly reported one.
+#:
+#: Zero would have been worse than dropping it. Zero means "measured, and it is
+#: zero"; a provider that answers with a label has not measured anything, and
+#: reporting 0 would read as maximum confidence in the opposite direction.
+NO_CONFIDENCE: int | None = None

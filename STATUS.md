@@ -18,16 +18,26 @@ Verified (Linux, Python 3.10):
 RUFF             All checks passed!
 RUFF FORMAT      95 files already formatted
 MYPY STRICT      Success: no issues found in 95 source files
-PYTEST           992 passed, 3 skipped (109s)
+PYTEST           995 passed, 3 skipped (102s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
 N2+N3 = 640 / 97.97%. Transport stack = 890 / 98.28%. Provider #1 = 942 / 98.37%.
 Provider #2 = 979 / 98.15%.
 
-**Suite runtime is now 109s** and rising with each integration test that binds a
-real socket. Not a problem yet; worth watching, because a suite people stop
-running is a suite that stops catching things.
+**Suite runtime, measured by area** against the agreed targets:
+
+| Area | Measured | Target | |
+|---|---|---|---|
+| Architecture fitness | **4.2s** | < 10s | pass |
+| Capabilities | 25.0s | - | |
+| Egress | 26.7s | - | |
+| Whole suite | 102s | - | rising with each socket-binding test |
+
+Architecture tests are the ones that must stay fast, and they are: a boundary
+violation is reported in four seconds. The whole-suite figure is worth watching
+rather than acting on - the fix, when it is needed, is marking socket-binding
+tests and running them as a separate CI stage, not deleting them.
 
 **Two capabilities run end to end over a real socket:**
 

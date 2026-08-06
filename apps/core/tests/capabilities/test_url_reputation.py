@@ -139,6 +139,7 @@ def test_evidence_reports_exactly_what_was_sent(vendor: str) -> None:
     result = _run("https://example.com/secret/path?q=1", _settings(vendor))
     assert result.data is not None
     assert result.data["sent"] == "https://example.com"
+    assert result.data["confidence"] is None, "a label provider measured nothing"
     assert result.data["domain"] == "example.com"
     assert result.data["withheld"] is True
 

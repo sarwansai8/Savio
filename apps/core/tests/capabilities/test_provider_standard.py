@@ -30,10 +30,12 @@ from typing import Any
 import pytest
 
 from saivio_core.capabilities import contracts, providers
-from saivio_core.capabilities.adapter import Verdict
+from saivio_core.capabilities.adapter import EVIDENCE_KEYS, Verdict
 from saivio_core.capabilities.ip_reputation import IpReputationExecutor
+from saivio_core.capabilities.ip_reputation import _score_and_verdict as _score_parser
 from saivio_core.capabilities.registry import CapabilityDependencies
 from saivio_core.capabilities.url_reputation import DomainReputationExecutor
+from saivio_core.capabilities.url_reputation import _verdict_from as _label_parser
 from saivio_core.config import CapabilitySettings, Secret, Settings
 from saivio_core.egress import EgressClient, ProviderContract
 from saivio_core.execution import ExecutionRequest, ExecutionResult, ExecutionStatus
@@ -109,22 +111,19 @@ def test_all_adapters_speak_one_verdict_vocabulary() -> None:
     """A URL service answers with a label and an abuse database with a score, but
     a caller must not have to know which. That is the point of mapping in the
     adapter and declaring the vocabulary in one place."""
-    from saivio_core.capabilities.ip_reputation import _verdict_from_score
-    from saivio_core.capabilities.url_reputation import _verdict_from
-
-    label_verdict = _verdict_from(json.dumps({"verdict": "malicious"}))
-    score_verdict = _verdict_from_score(json.dumps({"abuse_confidence": 90}))
-    assert label_verdict == score_verdict == Verdict.MALICIOUS
+    label = _label_parser(json.dumps({"verdict": "malicious"}))
+    scored = _score_parser(json.dumps({"abuse_confidence": 90}))
+    assert scored is not None
+    assert label == scored[1] == Verdict.MALICIOUS
 
 
 def test_unknown_is_never_conflated_with_clean() -> None:
     """Across both adapters. "nobody has reported this" and "we checked and it is
     fine" lead to different user decisions."""
-    from saivio_core.capabilities.ip_reputation import _verdict_from_score
-    from saivio_core.capabilities.url_reputation import _verdict_from
-
-    assert _verdict_from(json.dumps({"verdict": "unknown"})) == Verdict.UNKNOWN
-    assert _verdict_from_score(json.dumps({"abuse_confidence": 0})) == Verdict.UNKNOWN
+    zero = _score_parser(json.dumps({"abuse_confidence": 0}))
+    assert zero is not None
+    assert _label_parser(json.dumps({"verdict": "unknown"})) == Verdict.UNKNOWN
+    assert zero[1] == Verdict.UNKNOWN
     assert Verdict.UNKNOWN != Verdict.CLEAN
 
 
@@ -149,11 +148,8 @@ def test_no_adapter_turns_an_unreadable_answer_into_a_verdict(body: str) -> None
     Adding a provider whose parser guesses on malformed input fails here, without
     anyone remembering that this rule exists.
     """
-    from saivio_core.capabilities.ip_reputation import _verdict_from_score
-    from saivio_core.capabilities.url_reputation import _verdict_from
-
-    for parser in (_verdict_from, _verdict_from_score):
-        assert parser(body) is None, f"{parser.__name__} guessed at {body!r}"
+    for name, parser in (("label", _label_parser), ("score", _score_parser)):
+        assert parser(body) is None, f"the {name} parser guessed at {body!r}"
 
 
 # --- unsafe input never reaches the network -------------------------------
@@ -301,3 +297,42 @@ def test_both_providers_reuse_the_same_failure_mapping() -> None:
     for outcome in EgressOutcome:
         probe = EgressResponse(capability_id="x", outcome=outcome, provider="p")
         assert reason_for(probe), f"no reason for {outcome.value}"
+
+
+# --- the shared evidence shape --------------------------------------------
+
+
+def test_every_reputation_capability_reports_the_shared_fields() -> None:
+    """A consumer reading two providers' answers must not branch on which it
+    called. Declared once in ``adapter.EVIDENCE_KEYS``; asserted here so a fourth
+    provider inherits the shape rather than inventing one.
+    """
+    reputation = [row for row in contracts() if "reputation" in row.capability.id]
+    assert reputation, "no reputation capabilities declared"
+    for row in reputation:
+        missing = EVIDENCE_KEYS - row.evidence_keys
+        assert not missing, f"{row.capability.id} omits {sorted(missing)}"
+
+
+def test_a_score_is_preserved_not_only_bucketed() -> None:
+    """This was a defect before it was a rule.
+
+    ``ip.reputation`` received an abuse score, mapped it to a verdict, and
+    discarded the number - so a user asking "how sure?" got nothing, and a caller
+    could not tell a barely-suspicious address from an overwhelmingly reported
+    one.
+    """
+    scored = _score_parser(json.dumps({"abuse_confidence": 82}))
+    assert scored is not None
+    score, verdict = scored
+    assert score == 82, "the score was bucketed away"
+    assert verdict == Verdict.MALICIOUS
+
+
+def test_absent_confidence_is_none_not_zero() -> None:
+    """Zero means "measured, and it is zero". A provider answering with a label
+    has measured nothing, and reporting 0 would read as certainty in the opposite
+    direction."""
+    from saivio_core.capabilities.adapter import NO_CONFIDENCE
+
+    assert NO_CONFIDENCE is None

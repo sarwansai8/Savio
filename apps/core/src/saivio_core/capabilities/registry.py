@@ -179,7 +179,7 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
         # leaves room for it plus the parse.
         timeout=15.0,
         evidence_keys=frozenset(
-            {"verdict", "domain", "provider", "sent", "withheld", "latency_ms"}
+            {"verdict", "confidence", "domain", "provider", "sent", "withheld", "latency_ms"}
         ),
     ),
     CapabilityContract(
@@ -190,7 +190,9 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
         method="POST",
         path="/v1/ip/reputation",
         timeout=20.0,
-        evidence_keys=frozenset({"verdict", "address", "version", "provider", "latency_ms"}),
+        evidence_keys=frozenset(
+            {"verdict", "confidence", "address", "version", "provider", "latency_ms"}
+        ),
     ),
 )
 

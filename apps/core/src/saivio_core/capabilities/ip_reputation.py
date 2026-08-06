@@ -110,14 +110,19 @@ class IpReputationExecutor:
         if not response.succeeded:
             return _unavailable(request.capability_id, reason_for(response))
 
-        verdict = _verdict_from_score(response.body)
-        if verdict is None:
+        scored = _score_and_verdict(response.body)
+        if scored is None:
             return _unavailable(request.capability_id, "unrecognised_response")
+        score, verdict = scored
 
         return ExecutionResult.success(
             request.capability_id,
             {
                 "verdict": verdict,
+                # The number the verdict came from, not just the bucket it fell in.
+                # A caller distinguishing a barely-suspicious address from an
+                # overwhelmingly reported one needs this.
+                "confidence": score,
                 "address": scoped.address,
                 "version": scoped.version,
                 "provider": IP_REPUTATION_PROVIDER.name,
@@ -126,8 +131,11 @@ class IpReputationExecutor:
         )
 
 
-def _verdict_from_score(body: str | None) -> str | None:
-    """Map an abuse-confidence score to a verdict, or ``None`` if unreadable.
+def _score_and_verdict(body: str | None) -> tuple[int, str] | None:
+    """The score and the verdict it produced, or ``None`` if unreadable.
+
+    Returns both because the bucket loses information the caller may need. An
+    earlier version returned only the verdict and discarded the number.
 
     Same refusal discipline as the URL provider: an answer we cannot read is never
     a verdict. The shapes differ - a score rather than a label - which is exactly
@@ -155,14 +163,14 @@ def _verdict_from_score(body: str | None) -> str | None:
         return None
 
     if score >= MALICIOUS_CONFIDENCE:
-        return Verdict.MALICIOUS
+        return score, Verdict.MALICIOUS
     if score >= SUSPICIOUS_CONFIDENCE:
-        return Verdict.SUSPICIOUS
+        return score, Verdict.SUSPICIOUS
     if score > 0:
-        return Verdict.CLEAN
+        return score, Verdict.CLEAN
     # Zero reports is "nobody has said anything", which is not the same as "we
     # checked and it is fine".
-    return Verdict.UNKNOWN
+    return score, Verdict.UNKNOWN
 
 
 def _unavailable(capability_id: str, reason: str) -> ExecutionResult:

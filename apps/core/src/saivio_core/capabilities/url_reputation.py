@@ -47,7 +47,7 @@ import json
 from typing import Any
 
 from saivio_core.authz import Capability, EgressClass, RiskTier
-from saivio_core.capabilities.adapter import Verdict, reason_for
+from saivio_core.capabilities.adapter import NO_CONFIDENCE, Verdict, reason_for
 from saivio_core.capabilities.url_scope import EgressLevel, UrlRefusedError, strip_for_egress
 from saivio_core.config import CapabilitySettings, Settings
 from saivio_core.egress import BreakerPolicy, EgressClient, ProviderContract, RetryPolicy
@@ -136,6 +136,10 @@ class DomainReputationExecutor:
             request.capability_id,
             {
                 "verdict": verdict,
+                # This provider answers with a label, so it has measured nothing.
+                # None, not zero: zero would read as certainty in the other
+                # direction.
+                "confidence": NO_CONFIDENCE,
                 "domain": stripped.host,
                 "provider": REPUTATION_PROVIDER.name,
                 "sent": stripped.for_egress(),
