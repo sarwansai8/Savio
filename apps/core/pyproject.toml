@@ -13,6 +13,11 @@ dependencies = [
     # installed (ADR-001 section 5.2).
     "fastapi>=0.115",
     "uvicorn>=0.30",
+    # Outbound egress (saivio_core.egress). Async with real timeout support;
+    # the standard library has no async HTTP client, and a capability that
+    # blocks the event loop on a network call would stall every other request.
+    # Configured with trust_env=False - see egress/client.py for why.
+    "httpx>=0.27",
 ]
 # Version lives in src/saivio_core/__init__.py and is read from there. Declaring
 # it in one place removes the drift invariant instead of testing for it.
@@ -27,7 +32,6 @@ dev = [
     "pytest-timeout>=2.3",
     "ruff>=0.6",
     "mypy>=1.11",
-    "httpx>=0.27",  # ASGI test transport
 ]
 
 [tool.hatch.version]
