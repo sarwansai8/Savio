@@ -469,10 +469,29 @@ The workflow engine, artifact store and capability contract are **stable**. No
 new infrastructure unless a capability proves it is needed. From here the work is
 capabilities, workflows and user experience.
 
-### Sprint 1 — findings recorded before implementation
+### Sprint 1 — decided 2026-08-06 (Sai)
 
-Three things worth knowing before GeoIP and WHOIS are written, each of which
-changes the plan rather than decorating it.
+All three findings below were raised before implementation and **ratified**. They
+are decisions now, not options.
+
+| # | Decision |
+|---|---|
+| 1 | **GeoIP is local.** MaxMind GeoLite2 database file, no egress. |
+| 2 | **WHOIS is RDAP.** HTTPS + JSON, through the existing transport stack. |
+| 3 | **GeoIP exposes facts only.** Any `hosting_provider` classification is derived, attributed, and separate. |
+
+**Consequence of decision 1 worth designing for.** A local GeoIP lookup sends
+nothing, so `geoip` becomes the first capability that is `READ_ONLY` /
+`EgressClass.NONE` *and* useful. Two things follow:
+
+* A workflow containing only local capabilities is `READ_ONLY`, which means
+  **voice can run it** — the first genuinely voice-reachable investigation.
+* A stale database does not fail; it answers *confidently and wrongly*. That is
+  the shape R1 exists to catch, but R1 cannot see it: the step succeeds. So the
+  database's age is itself evidence, and `geoip` should report it rather than
+  leaving a reader to assume the data is current.
+
+The original findings, for the reasoning behind each:
 
 **1. WHOIS should almost certainly be RDAP.** Classic WHOIS is a plaintext
 protocol on port 43 — the same problem DNS had, and the same answer applies.
