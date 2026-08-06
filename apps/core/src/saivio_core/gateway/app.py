@@ -58,6 +58,12 @@ from saivio_core.gateway.authorization import (
 from saivio_core.gateway.boundary import BoundaryMiddleware, RejectionReason
 from saivio_core.observability import Journal, NullJournal
 from saivio_core.security import SessionToken
+from saivio_core.workflow import (
+    WorkflowExecutor,
+    capability_for,
+    route_for,
+    workflows,
+)
 
 __all__ = [
     "EAGER_REJECTION_LINES",
@@ -173,6 +179,55 @@ class RejectionCounter:
         return self._counts[RejectionReason.ORIGIN]
 
 
+def _workflow_contracts(
+    rows: tuple[CapabilityContract, ...],
+    execution: Dispatcher,
+    telemetry: Journal,
+) -> tuple[CapabilityContract, ...]:
+    """Every declared workflow, expressed as a capability contract.
+
+    Built here rather than in ``capabilities/registry.py`` because that package
+    cannot import ``workflow`` - ``workflow`` already imports it, and the cycle
+    would be resolved by whichever module happened to load first. The gateway
+    sits above both, so this is the one place that may see them together.
+
+    The target still travels in ``X-Saivio-Target``. A JSON body was considered
+    and rejected once the consequence was traced: the authorization middleware
+    decodes the target *before* routing, and uses it for scope enforcement and
+    for the audit record's ``target_hash``. A body-borne target would be
+    invisible to it, so a workflow would be audited with no target and would
+    silently escape scope checks.
+    """
+    lookup = {row.capability.id: row.capability for row in rows}
+    built: list[CapabilityContract] = []
+    for flow in workflows():
+        capability = capability_for(flow, lookup)
+        built.append(
+            CapabilityContract(
+                capability=capability,
+                executor_factory=lambda _deps, flow=flow: WorkflowExecutor(  # type: ignore[misc]
+                    flow, execution, telemetry
+                ),
+                method="POST",
+                path=route_for(flow),
+                # The sum of the steps' own ceilings would be wrong - they run
+                # concurrently, so the workflow is bounded by the slowest, plus
+                # room for aggregation.
+                timeout=max(
+                    (
+                        row.timeout
+                        for row in rows
+                        if row.capability.id in {s.capability_id for s in flow.steps}
+                    ),
+                    default=30.0,
+                )
+                + 5.0,
+                evidence_keys=frozenset({"workflow", "risk", "reason", "sources", "steps"}),
+            )
+        )
+    return tuple(built)
+
+
 def create_app(
     *,
     token: SessionToken,
@@ -211,6 +266,17 @@ def create_app(
             settings=settings if settings is not None else Settings(),
         )
         execution = build_dispatcher(dependencies, contract_rows)
+
+        # Workflows join the same dispatcher, and become capabilities in their
+        # own right (tier and egress derived from their steps). Registered after
+        # the dispatcher exists because a workflow executor holds it: the steps
+        # must resolve through the same registry, with the same timeouts, that a
+        # direct call to those capabilities would use.
+        contract_rows = (*contract_rows, *_workflow_contracts(contract_rows, execution, telemetry))
+        for row in contract_rows[len(contract_rows) - len(workflows()) :]:
+            execution.register(
+                row.capability, row.executor_factory(dependencies), timeout=row.timeout
+            )
 
     app = FastAPI(
         title="Saivio sidecar",

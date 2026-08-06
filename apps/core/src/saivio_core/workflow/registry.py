@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from .types import Step, Workflow
 
-__all__ = ["WORKFLOWS", "workflow_for", "workflows"]
+__all__ = ["WORKFLOWS", "route_for", "workflow_for", "workflows"]
 
 WORKFLOWS: tuple[Workflow, ...] = (
     Workflow(
@@ -44,3 +44,13 @@ def workflow_for(workflow_id: str) -> Workflow:
         if workflow.id == workflow_id:
             return workflow
     raise KeyError(f"No workflow declared with id {workflow_id!r}.")
+
+
+def route_for(workflow: Workflow) -> str:
+    """The HTTP path a workflow is served at.
+
+    One prefix, ``/v1``, shared with every capability route. A second prefix
+    would be two conventions with no benefit, and the first person to add a
+    route would have to guess which one applies.
+    """
+    return f"/v1/workflows/{workflow.id}"

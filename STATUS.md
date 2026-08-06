@@ -18,7 +18,7 @@ Verified (Linux, Python 3.10):
 RUFF             All checks passed!
 RUFF FORMAT      98 files already formatted
 MYPY STRICT      Success: no issues found in 98 source files
-PYTEST           1076 passed, 3 skipped (82s)
+PYTEST           1087 passed, 3 skipped (84s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
@@ -542,11 +542,44 @@ ADR-003 §7 ordering. The workflow-as-capability decision resolves it instead �
 record**: one target_hash, one decision, no FIELD_ORDER change, no second writer.
 Provider-level detail stays in the journal, tied together by correlation ID.
 
-Not yet done: no gateway route. The engine and its privilege model are reachable
-from code, not HTTP. Route shape agreed: `/v1/workflows/...`, target in a JSON
-body routed through the same `normalize_target` (JSON is UTF-8 by spec, so a body
-does not reintroduce the latin-1 hazard behind N2 — the risk is two normalisers,
-not two transports), steps listed as capabilities only.
+### The route — live, verified end to end
+
+`POST /v1/workflows/url.safety`, measured against the real app:
+
+```
+HTTP 200 | X-Correlation-ID: 15665246...
+{"capability": "url.safety", "status": "succeeded",
+ "evidence": {"workflow": "url.safety", "risk": "inconclusive",
+   "reason": "not_all_sources_answered",
+   "sources": {"total": 1, "completed": 0, "reporting": 0},
+   "steps": [{"capability": "url.reputation.domain",
+              "status": "unavailable", "verdict": null,
+              "reason": "not_configured"}]}}
+```
+
+No API key is configured, so the one source is unavailable — and the answer is
+`inconclusive`, not `clean`. R1 holding over HTTP, not just in a unit test.
+
+**Target stays in `X-Saivio-Target`.** The JSON-body plan was reversed once the
+consequence was traced: the authorization middleware decodes the target *before*
+routing, and uses it for scope enforcement (N3) and the audit record's
+`target_hash` (ADR-003 §4). A body-borne target would be invisible to it, so a
+workflow would be audited with no target and would silently escape scope checks.
+The earlier "a body is fine, JSON is UTF-8" analysis was right about encoding and
+wrong about *who needs the target and when*.
+
+**Nothing new in the request path.** A workflow is authorised, audited, routed
+and timed by the same code as any other capability. The gateway does not know it
+is running a workflow.
+
+**Audit, measured.** Two records per workflow — `intent` before, `outcome` after
+— because that is what §7 already does for every capability. Both name
+`url.safety`; no step writes a record, because steps dispatched inside the engine
+never reach the middleware. One authorization decision, one audited operation.
+
+**Nesting is forbidden** (Sai's rule): a workflow step may name a capability,
+never another workflow. Enforced against the declaration, so a nested workflow
+fails at startup rather than at runtime on a path that may never be exercised.
 
 ## Next — agreed 2026-08-06
 

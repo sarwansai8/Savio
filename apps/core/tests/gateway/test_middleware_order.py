@@ -27,6 +27,7 @@ from saivio_core.gateway.app import PING_CAPABILITY, declared_routes
 from saivio_core.gateway.authorization import AuthorizationMiddleware
 from saivio_core.gateway.boundary import BoundaryMiddleware
 from saivio_core.security import SessionToken, generate_token
+from saivio_core.workflow import capability_for, route_for, workflows
 
 PORT = 51999
 AUTHORITY = authority_for(PORT)
@@ -192,6 +193,12 @@ def test_every_route_the_app_serves_is_declared() -> None:
     registry.declare("POST", "/v1/confirm", CONFIRM_CAPABILITY)
     for contract in contracts():
         registry.declare(contract.method, contract.path, contract.capability)
+    # Workflows are a second source of routes, derived the same way rather than
+    # listed: a workflow added to WORKFLOWS must not need this test edited, but a
+    # route added directly to create_app must still fail here.
+    lookup = {contract.capability.id: contract.capability for contract in contracts()}
+    for flow in workflows():
+        registry.declare("POST", route_for(flow), capability_for(flow, lookup))
 
     registry.validate_complete(declared_routes(app))  # type: ignore[arg-type]
 
@@ -202,6 +209,8 @@ def test_the_app_serves_a_route_for_every_contract() -> None:
     from saivio_core.capabilities.registry import contracts
 
     served = set(declared_routes(_build()))  # type: ignore[arg-type]
+    for flow in workflows():
+        assert ("POST", route_for(flow)) in served, f"workflow {flow.id!r} is unreachable"
     for contract in contracts():
         assert (contract.method, contract.path) in served, f"{contract.capability.id} unreachable"
 
