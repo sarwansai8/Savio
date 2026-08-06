@@ -18,7 +18,7 @@ Verified (Linux, Python 3.10):
 RUFF             All checks passed!
 RUFF FORMAT      95 files already formatted
 MYPY STRICT      Success: no issues found in 95 source files
-PYTEST           995 passed, 3 skipped (102s)
+PYTEST           1000 passed, 3 skipped (107s)
 ```
 
 Baselines: Step 8 + CI = 425 / 93.29%. C2 = 507 / 97.89%. Step 9 = 559 / 97.72%.
@@ -121,6 +121,7 @@ nobody re-measures; a failing test is noticed on the commit that causes it.
 | N3 — Scope enforcement | Fixed, and it exposed a fail-open branch in `authorize()` |
 | CQS — Capability Quality Standard | Executable, not a document: `registry.py` refuses bad contracts at import; `test_contracts.py` parametrises over every row |
 | ADR-004 — Capability and transport architecture | Written, **awaiting ratification**. Claims verified against code |
+| Architecture overview | `docs/02_architecture/ARCHITECTURE.md` — a map, not a second copy. Index checked against the ADR files by test |
 | CI/CD | Written, unverified until first GitHub run |
 
 ## Agreed next sequence (2026-08-05)
@@ -291,6 +292,23 @@ requirement stated in §5.2 itself, that is a changelog row on ADR-001 and yours
 to approve.
 
 ## Awaiting your ratification
+
+**ADR-001 and ADR-002 say "awaiting ratification" in their own files.**
+
+Surfaced by building the ADR index. Both are cited throughout the code as binding
+rules - `security/token.py` cites "ADR-001 section 5.1", `authorization.py` cites
+"ADR-002 §4.3" - and the C2 finding was escalated specifically on the grounds that
+it *contradicted a ratified ADR*. STATUS.md has treated them as constraints
+throughout.
+
+So the project has been operating as though they are ratified while the documents
+say otherwise. That is a record-keeping defect rather than a design one, and the
+fix is yours: ratify them, or say what is outstanding. I have not edited the
+status lines, because marking someone else's decision as ratified is not a thing I
+should do on your behalf.
+
+A test now asserts the index and the ADR files agree, so this cannot drift back
+silently.
 
 **ADR-004 — Capability and Transport Architecture.** Written after the second
 provider validated the abstraction rather than before, so it documents decisions
