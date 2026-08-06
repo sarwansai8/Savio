@@ -469,6 +469,41 @@ The workflow engine, artifact store and capability contract are **stable**. No
 new infrastructure unless a capability proves it is needed. From here the work is
 capabilities, workflows and user experience.
 
+### Merge checklist for a new capability
+
+Recorded with an honest column, because a checklist whose items are all "trust
+the reviewer" decays into a formality:
+
+| Requirement | Enforced by |
+|---|---|
+| Implements the capability contract | `CapabilityContract` validation, at startup |
+| Produces scalar evidence only | CQS (`test_contracts.py`) — refused DNS twice |
+| Declared evidence keys match what is emitted | CQS |
+| Has a representative input | CQS — fails if the standard is not told how to exercise it |
+| Unsafe input never reaches the network | Provider Standard — this is what found the DNS internal-hostname leak |
+| Declares `consumes`/`produces` | `stages()`, at declaration |
+| Timeline data present | engine, for every step automatically |
+| No engine changes | **review only** |
+
+The last row is the one with no machine behind it. The nearest thing to a test is
+that `workflow/` has no reason to appear in a capability's diff — worth watching
+in review rather than pretending a check exists.
+
+**Burden of proof for an engine change:** the engine *cannot express* the
+capability. "It would be easier with a new feature" is not sufficient.
+
+### Product metric (better than commits or test count)
+
+Measured 2026-08-06, not estimated:
+
+| Milestone | Current | Target |
+|---|---|---|
+| Workflow engine | frozen | frozen |
+| Security capabilities | **4** (`file.hash`, `url.reputation.domain`, `ip.reputation`, `dns.resolve`) | 15+ |
+| Workflows | **2** (`url.safety`, `ip.safety`) | 8+ |
+| Providers | **2** | 10+ |
+| End-user integrations | **0** | 5+ |
+
 What "frozen" covers: `workflow/` (engine, artifacts, privilege, aggregation),
 `capabilities/registry.py`'s contract shape, and the gateway's workflow route.
 Adding a capability or a workflow is a row, not a change to any of these.
