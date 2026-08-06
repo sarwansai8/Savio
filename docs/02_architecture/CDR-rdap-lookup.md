@@ -1,6 +1,6 @@
 # CDR — `rdap.lookup`
 
-**Status: DRAFT.** Sections 1–5 and 7 are settled by decisions already ratified.
+**Status: DRAFT.** Ships standalone first (§10.3, decided). Sections 1–5 and 7 are settled by decisions already ratified.
 Section 6 and §10 carry the open questions. Written before implementation so
 Sprint 1 opens on framed decisions rather than a blank page.
 
@@ -77,6 +77,22 @@ never a silent empty result); TLD absent from the map (→ `UNAVAILABLE` with a
 category, not a guess at a server); registry returns HTML (→ not JSON, therefore
 a failure, not "no registration data").
 
+## 8b. What becomes stale?
+
+| Value | Exposed as |
+|---|---|
+| IANA bootstrap map | `bootstrap_retrieved_at`, `bootstrap_age_days` |
+| Last successful refresh | `bootstrap_last_refresh_at` |
+| Map publication version | `bootstrap_version` (IANA publishes one; carry it verbatim) |
+
+All facts. No `bootstrap_freshness: "stale"` label until a threshold has been
+measured against IANA's real publication cadence — and when it exists it is
+attributed to Saivio, not presented as registry data.
+
+The failure this makes visible: a TLD that has moved registrars since the map
+was cached resolves to the wrong server, which answers **confidently**. Nothing
+fails, so R1 cannot see it. The age is the only signal a reader gets.
+
 ## 9. Tests
 New: bootstrap-map parsing, TLD→server resolution, stale-cache reporting, strict
 date parsing, hostile-string caps. Inherited: Provider Standard (unsafe-input
@@ -86,6 +102,8 @@ cases reuse the DNS internal-name list), CQS, workflow, timeline.
 1. **Bootstrap strategy — A, B or C?** Recommendation: B.
 2. **Refresh cadence.** Not to be picked by feel. IANA's real publication
    frequency gets measured first ([[feedback-thresholds-need-measurement]]).
-3. **Does `rdap.lookup` join `url.safety` immediately, or ship standalone first?**
-   Adding it to the workflow changes what users get from the flagship
-   investigation, which is a product decision rather than an engineering one.
+3. ~~Does `rdap.lookup` join `url.safety` immediately?~~ **Decided 2026-08-06
+   (Sai): no — ship standalone, validate independently, integrate once evidence
+   quality is proven.** RDAP adds context, not another opinion, so the flagship
+   workflow gains little by taking it early and loses the ability to isolate a
+   problem to one new capability.

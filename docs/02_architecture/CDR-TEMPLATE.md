@@ -55,6 +55,19 @@ a capability can fail, succeed with fresh evidence, or succeed with *stale*
 evidence. R1 cannot catch the third — the step succeeds and is confidently
 wrong — so any cached or downloaded data must carry its own age as a fact.
 
+## 8b. What becomes stale?
+List every value this capability depends on that was true when fetched and may
+not be true now — cached data, downloaded databases, bootstrap maps, mirrored
+lists — and for each, **how its age is exposed**.
+
+"Nothing" is a valid and common answer: `file.hash` computes from the file in
+front of it, and `dns.resolve` asks live every time. Saying so explicitly is the
+point; a section that always has content invites filler.
+
+Where the answer is not "nothing", the age is a **fact** the capability reports.
+Any "stale" *label* is a threshold, therefore a Saivio inference, therefore
+attributed and measured — never a constant picked by feel.
+
 ## 9. Tests
 Provider Standard, CQS, workflow, timeline. Plus anything specific to this
 capability's failure modes. State which are new versus inherited.
