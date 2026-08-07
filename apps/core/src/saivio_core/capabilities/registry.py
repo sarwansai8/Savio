@@ -57,6 +57,14 @@ from saivio_core.capabilities.ip_reputation import (
     IP_REPUTATION_PROVIDER,
     IpReputationExecutor,
 )
+from saivio_core.capabilities.project_open import (
+    PROJECT_OPEN,
+    FilesystemProjectIndex,
+    ProjectIndex,
+    ProjectOpener,
+    ProjectOpenExecutor,
+    SystemProjectOpener,
+)
 from saivio_core.capabilities.url_reputation import (
     REPUTATION_PROVIDER,
     URL_REPUTATION_DOMAIN,
@@ -134,6 +142,10 @@ class CapabilityDependencies:
     #: the standard must exercise ``file.open`` without opening documents on
     #: the machine running the tests.
     opener: FileOpener = field(default_factory=SystemFileOpener)
+    #: Where projects are looked for, and how one is handed to an editor.
+    #: Same seam, same reason as ``index`` and ``opener``.
+    projects: ProjectIndex = field(default_factory=FilesystemProjectIndex)
+    project_opener: ProjectOpener = field(default_factory=SystemProjectOpener)
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +321,30 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
                 "ambiguous",
                 "pid",
                 "handler",
+                "opened_at",
+            }
+        ),
+    ),
+    CapabilityContract(
+        capability=PROJECT_OPEN,
+        executor_factory=lambda deps: ProjectOpenExecutor(
+            index=deps.projects, opener=deps.project_opener
+        ),
+        method="POST",
+        path="/v1/project/open",
+        # Directory-only walk that stops at each marker, so it touches far fewer
+        # entries than file.find over the same roots.
+        timeout=30.0,
+        evidence_keys=frozenset(
+            {
+                "project",
+                "path",
+                "marker",
+                "modified_at",
+                "matches",
+                "ambiguous",
+                "editor",
+                "pid",
                 "opened_at",
             }
         ),

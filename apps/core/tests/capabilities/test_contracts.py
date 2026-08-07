@@ -28,6 +28,7 @@ from saivio_core.capabilities import contracts
 from saivio_core.capabilities.app_launch import LaunchedProcess
 from saivio_core.capabilities.file_find import IndexedFile
 from saivio_core.capabilities.file_open import OpenedFile
+from saivio_core.capabilities.project_open import OpenedProject, Project
 from saivio_core.capabilities.registry import (
     MAX_CAPABILITY_TIMEOUT_SECONDS,
     CapabilityContract,
@@ -89,6 +90,29 @@ class _StubOpener:
         return OpenedFile(pid=4343, handler="recorded")
 
 
+class _StubProjects:
+    """A ``ProjectIndex`` with a declared root and a fixed answer."""
+
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        return (Path("/indexed"),)
+
+    def search(self, query: str, *, limit: int) -> list[Project]:
+        return [
+            Project(
+                name="saivio",
+                path="/indexed/saivio",
+                marker=".git",
+                modified_at=1_700_000_000.0,
+            )
+        ]
+
+
+class _StubProjectOpener:
+    def open(self, project: Path) -> OpenedProject:
+        return OpenedProject(pid=4444, editor="recorded")
+
+
 def _deps(settings: Settings | None = None) -> CapabilityDependencies:
     """Dependencies for building executors under test.
 
@@ -106,6 +130,8 @@ def _deps(settings: Settings | None = None) -> CapabilityDependencies:
         launcher=_RecordingLauncher(),
         index=_StubIndex(),
         opener=_StubOpener(),
+        projects=_StubProjects(),
+        project_opener=_StubProjectOpener(),
     )
 
 
@@ -360,6 +386,8 @@ def _representative_request(
         return ExecutionRequest(contract.capability.id, target="8.8.8.8")
     if contract.capability.id == "dns.resolve":
         return ExecutionRequest(contract.capability.id, target="example.com")
+    if contract.capability.id == "project.open":
+        return ExecutionRequest(contract.capability.id, target="saivio")
     if contract.capability.id == "file.open":
         return ExecutionRequest(contract.capability.id, target="report")
     if contract.capability.id == "file.find":

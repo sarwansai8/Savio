@@ -120,6 +120,37 @@ def open_with_default_handler(path: Path) -> tuple[int, str] | None:
     return process.pid, handler
 
 
+def spawn_with_path(executable: Path, path: Path) -> int:
+    """Start ``executable`` with ``path`` as its only argument. Returns the pid.
+
+    Sits between ``spawn_detached`` (no arguments at all) and
+    ``open_with_default_handler`` (the platform decides the program). This one is
+    for "open *this* project in *that* editor", where both halves are chosen by
+    Saivio rather than by the caller.
+
+    **Both arguments must be system-produced.** The executable comes from the
+    application allowlist and the path from a scoped index; neither is ever
+    caller text. That is the whole safety argument, and it lives with the
+    callers - this function cannot check it.
+
+    One argument, not a list, deliberately. A variadic version would be a
+    general-purpose command runner wearing a narrower name, and the first caller
+    to pass user input into it would reopen everything the allowlist closes.
+    """
+    process = subprocess.Popen(  # noqa: S603 - argv is a list; both halves are system-produced
+        [str(executable), str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=build_child_environment(),
+        cwd=os.path.expanduser("~"),
+        close_fds=True,
+        shell=False,
+        start_new_session=not sys.platform.startswith("win"),
+    )
+    return process.pid
+
+
 def spawn_detached(executable: Path) -> int:
     """Start ``executable`` so it outlives the sidecar, and return its pid.
 
