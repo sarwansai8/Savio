@@ -24,10 +24,16 @@ anything checkable from the declaration is checked here.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from saivio_core.authz import Capability, CapabilityRegistry, RiskTier
+from saivio_core.capabilities.app_launch import (
+    APP_LAUNCH,
+    AppLaunchExecutor,
+    ProcessLauncher,
+    SystemLauncher,
+)
 from saivio_core.capabilities.dns_resolve import (
     DNS_RESOLVE,
     RECORD_TYPES,
@@ -99,6 +105,15 @@ class CapabilityDependencies:
 
     client: EgressClient
     settings: Settings
+    #: How a mutating capability actually starts a program.
+    #:
+    #: Defaulted, unlike the others, because every existing caller predates it
+    #: and a launcher is stateless - there is no pool to forget to close. The
+    #: Capability Quality Standard overrides it with a recorder: it executes
+    #: every registered capability and asserts the execution succeeds, which
+    #: for a mutating capability would otherwise mean the test suite launches
+    #: real applications.
+    launcher: ProcessLauncher = field(default_factory=SystemLauncher)
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +234,18 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
         evidence_keys=frozenset(
             {"verdict", "confidence", "address", "version", "provider", "latency_ms"}
         ),
+    ),
+    CapabilityContract(
+        capability=APP_LAUNCH,
+        executor_factory=lambda deps: AppLaunchExecutor(launcher=deps.launcher),
+        method="POST",
+        path="/v1/app/launch",
+        # Resolution is a PATH lookup or a handful of stat calls, and the spawn
+        # returns as soon as the process exists - it does not wait for a window.
+        # A launch that has not returned in 15s is a machine in trouble, not a
+        # slow application.
+        timeout=15.0,
+        evidence_keys=frozenset({"application", "executable", "pid", "platform", "launched_at"}),
     ),
 )
 

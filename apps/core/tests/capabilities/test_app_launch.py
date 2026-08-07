@@ -25,6 +25,8 @@ from saivio_core.capabilities.app_launch import (
     APPLICATIONS,
     AppLaunchExecutor,
     Application,
+    LaunchedProcess,
+    SystemLauncher,
     _platform_key,
     named,
     resolve,
@@ -37,27 +39,41 @@ CAPABILITY = APP_LAUNCH.id
 
 
 class _Recorder:
-    """A spawner that records instead of starting anything."""
+    """A launcher that records instead of starting anything."""
 
-    def __init__(self, pid: int = 4321) -> None:
-        self.calls: list[Path] = []
+    def __init__(self, pid: int = 4321, executable: str = "/recorded/app") -> None:
+        self.launched: list[str] = []
         self._pid = pid
+        self._executable = executable
 
-    def __call__(self, executable: Path) -> int:
-        self.calls.append(executable)
-        return self._pid
+    def launch(self, application: str) -> LaunchedProcess:
+        self.launched.append(application)
+        return LaunchedProcess(pid=self._pid, executable=self._executable)
+
+
+class _NotInstalled:
+    """A launcher for an application that is allowed but absent."""
+
+    def __init__(self) -> None:
+        self.launched: list[str] = []
+
+    def launch(self, application: str) -> LaunchedProcess | None:
+        self.launched.append(application)
+        return None
 
 
 class _Exploding:
     def __init__(self, error: OSError) -> None:
         self._error = error
+        self.launched: list[str] = []
 
-    def __call__(self, executable: Path) -> int:
+    def launch(self, application: str) -> LaunchedProcess | None:
+        self.launched.append(application)
         raise self._error
 
 
-def _run(target: str | None, spawn: object) -> ExecutionResult:
-    executor = AppLaunchExecutor(spawn=spawn)  # type: ignore[arg-type]
+def _run(target: str | None, launcher: object) -> ExecutionResult:
+    executor = AppLaunchExecutor(launcher=launcher)  # type: ignore[arg-type]
     return asyncio.run(executor.run(ExecutionRequest(CAPABILITY, target=target)))
 
 
@@ -138,14 +154,14 @@ def test_anything_that_is_not_an_allowlisted_name_is_refused(target: str) -> Non
     assert result.status is ExecutionStatus.UNAVAILABLE
     assert result.detail == "out_of_scope"
     assert result.data is None
-    assert recorder.calls == []
+    assert recorder.launched == []
 
 
 def test_a_missing_target_is_refused_without_spawning() -> None:
     recorder = _Recorder()
     result = _run(None, recorder)
     assert result.status is ExecutionStatus.UNAVAILABLE
-    assert recorder.calls == []
+    assert recorder.launched == []
 
 
 def test_names_are_case_and_whitespace_insensitive() -> None:
@@ -186,28 +202,22 @@ def test_resolution_finds_an_installed_program(monkeypatch: pytest.MonkeyPatch) 
 # --- launching ------------------------------------------------------------
 
 
-def test_a_known_but_absent_application_is_unavailable_not_out_of_scope(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_known_but_absent_application_is_unavailable_not_out_of_scope() -> None:
     """Distinct reasons because they lead to different actions: install the
     application, versus it was never something Saivio would start."""
-    monkeypatch.setattr("saivio_core.capabilities.app_launch.resolve", lambda _name: None)
-    recorder = _Recorder()
-    result = _run("chrome", recorder)
+    launcher = _NotInstalled()
+    result = _run("chrome", launcher)
 
     assert result.status is ExecutionStatus.UNAVAILABLE
     assert result.detail == "not_installed"
-    assert recorder.calls == []
+    assert result.data is None
+    # It got as far as the launcher: the name was in scope, the program was not
+    # on the machine. That is the distinction this test exists to hold.
+    assert launcher.launched == ["chrome"]
 
 
-def test_a_successful_launch_reports_the_declared_evidence(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "saivio_core.capabilities.app_launch.resolve",
-        lambda _name: Path("/usr/bin/google-chrome"),
-    )
-    recorder = _Recorder(pid=9182)
+def test_a_successful_launch_reports_the_declared_evidence() -> None:
+    recorder = _Recorder(pid=9182, executable="/usr/bin/google-chrome")
     result = _run("chrome", recorder)
 
     assert result.status is ExecutionStatus.SUCCEEDED
@@ -215,43 +225,29 @@ def test_a_successful_launch_reports_the_declared_evidence(
     assert result.data["application"] == "chrome"
     assert result.data["pid"] == 9182
     assert result.data["executable"] == "/usr/bin/google-chrome"
-    assert recorder.calls == [Path("/usr/bin/google-chrome")]
+    assert recorder.launched == ["chrome"]
 
 
 def test_evidence_is_scalars_only() -> None:
     """Evidence crosses a JSON boundary and may reach a log."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            "saivio_core.capabilities.app_launch.resolve", lambda _name: Path("/usr/bin/x")
-        )
-        result = _run("chrome", _Recorder())
+    result = _run("chrome", _Recorder())
 
     assert result.data is not None
     for key, value in result.data.items():
         assert isinstance(value, str | int | float | bool | None), f"{key} is {type(value)}"
 
 
-def test_the_resolved_program_is_launched_not_the_caller_string(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The spawner must never see caller text. This is the test that fails if
-    someone 'simplifies' the executor to pass the target through."""
-    monkeypatch.setattr(
-        "saivio_core.capabilities.app_launch.resolve", lambda _name: Path("/usr/bin/resolved")
-    )
+def test_the_launcher_receives_the_canonical_name_not_the_caller_string() -> None:
+    """The launcher must never see raw caller text. This is the test that fails
+    if someone 'simplifies' the executor to pass the target through."""
     recorder = _Recorder()
     _run("  ChRoMe  ", recorder)
 
-    assert recorder.calls == [Path("/usr/bin/resolved")]
+    assert recorder.launched == ["chrome"]
 
 
-def test_a_spawn_failure_is_a_category_never_a_system_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_spawn_failure_is_a_category_never_a_system_message() -> None:
     """R8: an OSError carries a path and a locale-specific string."""
-    monkeypatch.setattr(
-        "saivio_core.capabilities.app_launch.resolve", lambda _name: Path("/usr/bin/x")
-    )
     result = _run("chrome", _Exploding(PermissionError("/secret/path denied")))
 
     assert result.status is ExecutionStatus.FAILED
@@ -259,12 +255,9 @@ def test_a_spawn_failure_is_a_category_never_a_system_message(
     assert result.data is None
 
 
-def test_a_failed_launch_never_reports_success(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_launch_never_reports_success() -> None:
     """R1, restated for a mutating operation: 'I could not start it' must never
     render as 'started'."""
-    monkeypatch.setattr(
-        "saivio_core.capabilities.app_launch.resolve", lambda _name: Path("/usr/bin/x")
-    )
     result = _run("chrome", _Exploding(OSError("boom")))
     assert not result.succeeded
     assert result.data is None
@@ -353,3 +346,32 @@ def test_the_spawned_process_does_not_inherit_the_session_token() -> None:
     from saivio_core.security.environment import build_child_environment
 
     assert TOKEN_ENV_VAR not in build_child_environment()
+
+
+# --- the production launcher ----------------------------------------------
+
+
+def test_the_system_launcher_reports_none_when_nothing_resolves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("saivio_core.capabilities.app_launch.resolve", lambda _n: None)
+    assert SystemLauncher().launch("chrome") is None
+
+
+def test_the_system_launcher_spawns_what_it_resolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one place resolution and spawning are wired together."""
+    spawned: list[Path] = []
+    monkeypatch.setattr(
+        "saivio_core.capabilities.app_launch.resolve", lambda _n: Path("/usr/bin/resolved")
+    )
+
+    def _record(executable: Path) -> int:
+        spawned.append(executable)
+        return 777
+
+    monkeypatch.setattr("saivio_core.capabilities.app_launch.spawn_detached", _record)
+
+    started = SystemLauncher().launch("chrome")
+
+    assert started == LaunchedProcess(pid=777, executable="/usr/bin/resolved")
+    assert spawned == [Path("/usr/bin/resolved")]

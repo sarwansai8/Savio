@@ -51,7 +51,9 @@ __all__ = [
     "APP_LAUNCH",
     "AppLaunchExecutor",
     "Application",
-    "Spawner",
+    "LaunchedProcess",
+    "ProcessLauncher",
+    "SystemLauncher",
     "resolve",
 ]
 
@@ -62,7 +64,7 @@ APP_LAUNCH = Capability(
     disclosure=(
         "Start an application on this computer. Only applications Saivio already "
         "knows about can be started, no files or web addresses are opened with "
-        "them, and nothing about this leaves the machine."
+        "them, and nothing is sent anywhere - it all stays on this machine."
     ),
     # Saivio starts the process; it cannot promise to unstart it, and whatever
     # the application does next is outside this capability's control. Declaring
@@ -137,15 +139,30 @@ MAX_NAME_LENGTH = 32
 _ALLOWED_NAME = set("abcdefghijklmnopqrstuvwxyz0123456789-_")
 
 
-class Spawner(Protocol):
-    """Starts a detached process and returns its pid.
+@dataclass(frozen=True, slots=True)
+class LaunchedProcess:
+    """What a launcher reports after starting something."""
 
-    Injected so tests exercise the whole capability - scoping, resolution,
-    evidence - without starting real applications. The production default is
-    ``_spawn_detached``; a test passes a recorder.
+    pid: int
+    executable: str
+
+
+class ProcessLauncher(Protocol):
+    """Finds an application and starts it. ``None`` means "not installed".
+
+    The seam exists because the Capability Quality Standard executes every
+    registered capability to check its evidence shape, and asserts that the
+    execution *succeeds*. That was safe while every capability read, hashed or
+    sent something; the first mutating capability would have made the test suite
+    launch real applications.
+
+    The capability must not know which implementation it holds. Production gets
+    ``SystemLauncher``; the standard and the unit tests get a recorder. Only the
+    allowlist check happens above this line, so no injected launcher can widen
+    what is launchable - it only changes what happens after the decision.
     """
 
-    def __call__(self, executable: Path) -> int: ...
+    def launch(self, application: str) -> LaunchedProcess | None: ...
 
 
 def _platform_key() -> str:
@@ -197,11 +214,21 @@ def resolve(name: str, *, platform: str | None = None) -> Path | None:
     return None
 
 
+class SystemLauncher:
+    """The production launcher: resolve on this machine, then start detached."""
+
+    def launch(self, application: str) -> LaunchedProcess | None:
+        executable = resolve(application)
+        if executable is None:
+            return None
+        return LaunchedProcess(pid=spawn_detached(executable), executable=str(executable))
+
+
 class AppLaunchExecutor:
     """Starts one declared application."""
 
-    def __init__(self, *, spawn: Spawner | None = None) -> None:
-        self._spawn: Spawner = spawn if spawn is not None else spawn_detached
+    def __init__(self, *, launcher: ProcessLauncher | None = None) -> None:
+        self._launcher: ProcessLauncher = launcher if launcher is not None else SystemLauncher()
 
     async def run(self, request: ExecutionRequest) -> ExecutionResult:
         name = (request.target or "").strip()
@@ -209,19 +236,14 @@ class AppLaunchExecutor:
         if key is None:
             # Not an allowlisted application. Same answer for a path, an
             # argument, and an unknown name - the caller learns only that this
-            # is not something Saivio launches.
+            # is not something Saivio launches. This check is above the
+            # launcher seam, so no injected launcher can widen it.
             return ExecutionResult.failure(
                 request.capability_id, ExecutionStatus.UNAVAILABLE, detail="out_of_scope"
             )
 
-        executable = resolve(key)
-        if executable is None:
-            return ExecutionResult.failure(
-                request.capability_id, ExecutionStatus.UNAVAILABLE, detail="not_installed"
-            )
-
         try:
-            pid = self._spawn(executable)
+            started = self._launcher.launch(key)
         except OSError as error:
             # The category, never the message: a spawn failure can carry a path
             # or a system string, and this reaches evidence and logs (R8).
@@ -231,12 +253,17 @@ class AppLaunchExecutor:
                 detail=type(error).__name__,
             )
 
+        if started is None:
+            return ExecutionResult.failure(
+                request.capability_id, ExecutionStatus.UNAVAILABLE, detail="not_installed"
+            )
+
         return ExecutionResult.success(
             request.capability_id,
             {
                 "application": key,
-                "executable": str(executable),
-                "pid": pid,
+                "executable": started.executable,
+                "pid": started.pid,
                 "platform": _platform_key(),
                 "launched_at": time.time(),
             },

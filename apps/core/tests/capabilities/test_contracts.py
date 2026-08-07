@@ -25,6 +25,7 @@ import pytest
 
 from saivio_core.authz import EgressClass, RiskTier
 from saivio_core.capabilities import contracts
+from saivio_core.capabilities.app_launch import LaunchedProcess
 from saivio_core.capabilities.registry import (
     MAX_CAPABILITY_TIMEOUT_SECONDS,
     CapabilityContract,
@@ -39,6 +40,22 @@ from saivio_core.execution import Dispatcher, ExecutionRequest, ExecutionStatus,
 ALL = contracts()
 
 
+class _RecordingLauncher:
+    """A ``ProcessLauncher`` that reports a launch without performing one.
+
+    Deliberately returns a plausible result rather than ``None``: the standard
+    asserts that a representative execution *succeeds*, and a launcher that
+    always failed would turn that assertion into one about the recorder.
+    """
+
+    def __init__(self) -> None:
+        self.launched: list[str] = []
+
+    def launch(self, application: str) -> LaunchedProcess:
+        self.launched.append(application)
+        return LaunchedProcess(pid=4242, executable=f"/recorded/{application}")
+
+
 def _deps(settings: Settings | None = None) -> CapabilityDependencies:
     """Dependencies for building executors under test.
 
@@ -47,7 +64,13 @@ def _deps(settings: Settings | None = None) -> CapabilityDependencies:
     here rather than in production.
     """
     return CapabilityDependencies(
-        client=EgressClient(), settings=settings if settings is not None else Settings()
+        client=EgressClient(),
+        settings=settings if settings is not None else Settings(),
+        # A mutating capability must be exercised by this standard, not exempted
+        # from it - but exercising it for real would launch applications from the
+        # test suite. The recorder keeps every other assertion (status, evidence
+        # shape, scalars, dispatchability) honest while the machine is untouched.
+        launcher=_RecordingLauncher(),
     )
 
 
@@ -302,6 +325,10 @@ def _representative_request(
         return ExecutionRequest(contract.capability.id, target="8.8.8.8")
     if contract.capability.id == "dns.resolve":
         return ExecutionRequest(contract.capability.id, target="example.com")
+    if contract.capability.id == "app.launch":
+        # An allowlisted name. Resolution and spawning are the recorder's job;
+        # what this exercises is the scoping, the evidence shape and the route.
+        return ExecutionRequest(contract.capability.id, target="chrome")
     return None
 
 
