@@ -5,7 +5,7 @@ this runs before anything else in the stack, must not depend on request-body
 buffering, and must be impossible to bypass by a route declaring its own
 dependencies.
 
-Four independent controls, each defending something different:
+Five independent controls, each defending something different:
 
 ``Authorization``
     The only authenticator. A caller either holds the session credential or it
@@ -55,7 +55,15 @@ Four independent controls, each defending something different:
     These headers mean something is proxying, which is not a supported
     topology and may indicate an attempt to spoof the apparent origin.
 
-Every failure produces an identical bare 401 with no body detail, so response
+Header size
+    A ceiling Saivio enforces itself, checked before anything else. Added after
+    CI demonstrated that leaving this to the HTTP parser produced a control
+    that fired or did not depending on how the bytes arrived - see
+    ``MAX_HEADER_BYTES``. This is the only control here that answers 431 rather
+    than 401, and the only one whose decision does not depend on the caller's
+    identity.
+
+Every other failure produces an identical bare 401 with no body detail, so response
 content cannot be used to map which control fired.
 """
 
@@ -66,7 +74,7 @@ from typing import Any
 
 from saivio_core.security import SessionToken
 
-__all__ = ["BoundaryMiddleware", "RejectionReason"]
+__all__ = ["MAX_HEADER_BYTES", "BoundaryMiddleware", "RejectionReason", "header_bytes"]
 
 Scope = dict[str, Any]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -89,6 +97,37 @@ _FORWARDING_HEADERS = (
 _SINGLETON_HEADERS = (b"host", b"authorization", b"origin")
 
 
+#: Ceiling on the whole request header block, enforced here rather than left to
+#: whichever HTTP parser is installed.
+#:
+#: This exists because CI proved the alternative does not work. ``h11``'s
+#: ``max_incomplete_event_size`` bounds *buffering of an incomplete event*, not
+#: header size: measured directly, a 100 KB header block arriving in one read
+#: parses as a complete request and the bound is never consulted, while the same
+#: block arriving in 8 KB or 64 KB chunks is refused. So whether an oversized
+#: header was rejected depended on how the bytes happened to arrive - which is a
+#: property of the network and the OS, not a security control.
+#:
+#: 16 KiB matches h11's own default and sits in the range of common server
+#: limits (nginx 8 KB buffers, Apache 8190 bytes), so it refuses nothing a
+#: legitimate caller sends. The number is not the point; being *ours* is.
+MAX_HEADER_BYTES = 16 * 1024
+
+
+def header_bytes(scope: Scope) -> int:
+    """Approximate wire size of the request's header block.
+
+    Reconstructed from the parsed headers rather than measured off the socket,
+    because by the time any ASGI application sees a request the raw bytes are
+    gone. ``name: value\\r\\n`` is four bytes of framing per header.
+
+    An approximation is honest here: this enforces a policy ceiling, and being
+    a few bytes out on a 16 KiB limit changes nothing. What matters is that the
+    same input always produces the same answer, on every platform and parser.
+    """
+    return sum(len(name) + len(value) + 4 for name, value in scope.get("headers", ()))
+
+
 class RejectionReason:
     """Categories logged on rejection.
 
@@ -103,6 +142,7 @@ class RejectionReason:
     DUPLICATE = "duplicate_header"
     METHOD = "method_not_allowed"
     CREDENTIAL = "bad_credential"
+    HEADERS = "headers_too_large"
 
 
 class BoundaryMiddleware:
@@ -137,6 +177,14 @@ class BoundaryMiddleware:
                 await self._app(scope, receive, send)
                 return
             await _close(send)
+            return
+
+        # First, and before the credential is even looked at: this is a
+        # resource policy, not an authentication decision, and it is the one
+        # control that must hold regardless of which parser is underneath.
+        if header_bytes(scope) > MAX_HEADER_BYTES:
+            self._on_reject(RejectionReason.HEADERS)
+            await _headers_too_large(send)
             return
 
         reason = self._reject_reason(scope)
@@ -202,6 +250,27 @@ def _equals(raw: bytes, expected: str) -> bool:
         return raw.decode("latin-1") == expected
     except UnicodeDecodeError:  # pragma: no cover
         return False
+
+
+async def _headers_too_large(send: Send) -> None:
+    """A bare 431.
+
+    A deliberate exception to this module's "every failure is an identical 401"
+    rule. That rule exists so a response cannot be used to map which control
+    fired - which matters for controls that discriminate between callers. This
+    one does not: it reports a property of the request the sender already knows,
+    reveals nothing about the credential, the bound port, or what exists behind
+    the boundary, and answering 401 instead would tell a legitimate caller to go
+    looking for an authentication problem they do not have.
+    """
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 431,
+            "headers": [(b"content-length", b"0")],
+        }
+    )
+    await send({"type": "http.response.body", "body": b""})
 
 
 async def _unauthorized(send: Send) -> None:

@@ -186,13 +186,29 @@ def test_wrong_authorization_scheme_is_refused(sidecar: Sidecar, scheme: str) ->
 
 
 def test_oversized_header_is_refused(sidecar: Sidecar) -> None:
-    """Where rejection happens matters less than that it happens before any
-    handler runs - and that the process survives it."""
+    """Refused, and the process survives it.
+
+    This test used to be flaky and nobody noticed, because it passed for the
+    wrong reason. Rejection came from ``h11`` running out of buffer for an
+    incomplete event, which only happens when the bytes arrive in pieces - so
+    on a machine where the whole 100 KB landed in one read, the request was
+    served with a 200. That is how it failed on CI while passing locally.
+
+    Saivio now enforces the ceiling itself in ``BoundaryMiddleware``, so the
+    outcome no longer depends on arrival pattern: either the parser refuses it
+    first (400) or the boundary does (431). Both are refusals, and one of them
+    always happens. The deterministic assertion lives in
+    ``tests/gateway/test_boundary.py``; this one proves it end to end through a
+    real socket and a real child process.
+    """
     response = sidecar.get(
         "/v1/ping",
         f"Host: {sidecar.authority}\r\nAuthorization: Bearer {SECRET}\r\nX-Filler: {'A' * 100_000}",
     )
     assert not _ok(response)
+    # Whichever control fired, it must be one of the two - not a timeout, not a
+    # dropped connection, and above all not a 200.
+    assert b"431" in response[:15] or b"400" in response[:15], response[:64]
 
 
 def test_malformed_request_line_is_refused(sidecar: Sidecar) -> None:

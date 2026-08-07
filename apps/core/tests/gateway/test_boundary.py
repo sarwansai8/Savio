@@ -245,3 +245,124 @@ def test_successful_requests_are_not_counted(client: TestClient, counter: Reject
 def test_documentation_routes_are_not_exposed(client: TestClient, path: str) -> None:
     """Interactive docs are unauthenticated surface by convention elsewhere."""
     assert client.get(path, headers=_auth()).status_code == 404
+
+
+# --- header size: Saivio's own policy, not the parser's ---------------------
+#
+# Added after CI showed the previous approach was not a control at all. The
+# tests below are deterministic by construction: they act on parsed headers, so
+# no arrival pattern, parser, or operating system can change the answer.
+
+
+def test_the_parser_alone_does_not_bound_header_size() -> None:
+    """The measurement that produced this whole section.
+
+    ``h11``'s ``max_incomplete_event_size`` bounds buffering of an *incomplete*
+    event. A 100 KB header block delivered in one read is already complete, so
+    the bound is never consulted and the request parses. Delivered in chunks,
+    the same bytes are refused.
+
+    That is why relying on it was an accident rather than a policy, and this
+    test exists so nobody restores that reliance believing it was ever enough.
+    """
+    import h11
+
+    request = b"GET /v1/ping HTTP/1.1\r\nHost: x\r\nX-Filler: " + b"A" * 100_000 + b"\r\n\r\n"
+
+    def first_event(chunks: list[bytes]) -> object:
+        connection = h11.Connection(h11.SERVER, max_incomplete_event_size=16 * 1024)
+        try:
+            for chunk in chunks:
+                connection.receive_data(chunk)
+                while True:
+                    event = connection.next_event()
+                    if event is h11.NEED_DATA:
+                        break
+                    return event
+        except h11.RemoteProtocolError:
+            return "refused"
+        return "undecided"
+
+    whole = first_event([request])
+    chunked = first_event([request[index : index + 8192] for index in range(0, len(request), 8192)])
+
+    assert isinstance(whole, h11.Request), "one write parses - the bound never fires"
+    assert chunked == "refused", "chunked delivery does fire it"
+
+
+def test_header_bytes_is_computed_from_parsed_headers() -> None:
+    from saivio_core.gateway.boundary import header_bytes
+
+    assert header_bytes({"headers": []}) == 0
+    # name + value + ": " + CRLF
+    assert header_bytes({"headers": [(b"host", b"x")]}) == 4 + 1 + 4
+    assert header_bytes({}) == 0
+
+
+def test_an_oversized_header_is_refused_with_431(client: TestClient) -> None:
+    """The acceptance criterion. Deterministic on every platform."""
+    from saivio_core.gateway.boundary import MAX_HEADER_BYTES
+
+    headers = _auth() | {"X-Filler": "A" * (MAX_HEADER_BYTES + 1)}
+    assert client.get("/v1/ping", headers=headers).status_code == 431
+
+
+def test_a_header_block_at_the_limit_is_served(client: TestClient) -> None:
+    """The ceiling refuses nothing a legitimate caller sends."""
+    baseline = client.get("/v1/ping", headers=_auth())
+    assert baseline.status_code == 200
+
+    from saivio_core.gateway.boundary import MAX_HEADER_BYTES, header_bytes
+
+    used = header_bytes({"headers": [(k.encode(), v.encode()) for k, v in _auth().items()]})
+    headers = _auth() | {"X-Filler": "A" * (MAX_HEADER_BYTES - used - 200)}
+    assert client.get("/v1/ping", headers=headers).status_code == 200
+
+
+def test_the_size_check_runs_before_the_credential(client: TestClient) -> None:
+    """It is a resource policy, not an authentication decision.
+
+    An oversized request with a *bad* credential must still answer 431: if it
+    answered 401 the check would be running after authentication, and a caller
+    could exhaust us by sending huge headers with no credential at all.
+    """
+    from saivio_core.gateway.boundary import MAX_HEADER_BYTES
+
+    headers = {
+        "Host": AUTHORITY,
+        "Authorization": f"Bearer {generate_token()}",
+        "X-Filler": "A" * (MAX_HEADER_BYTES + 1),
+    }
+    assert client.get("/v1/ping", headers=headers).status_code == 431
+
+
+def test_an_oversized_request_with_no_credential_is_still_431(client: TestClient) -> None:
+    from saivio_core.gateway.boundary import MAX_HEADER_BYTES
+
+    headers = {"Host": AUTHORITY, "X-Filler": "A" * (MAX_HEADER_BYTES + 1)}
+    assert client.get("/v1/ping", headers=headers).status_code == 431
+
+
+def test_the_rejection_is_counted_by_category(
+    client: TestClient, counter: RejectionCounter
+) -> None:
+    """R8: a category and a counter, never the header that caused it."""
+    from saivio_core.gateway.boundary import MAX_HEADER_BYTES
+
+    client.get("/v1/ping", headers=_auth() | {"X-Filler": "A" * (MAX_HEADER_BYTES + 1)})
+
+    assert counter.count(RejectionReason.HEADERS) == 1
+    assert RejectionReason.HEADERS == "headers_too_large"
+
+
+def test_many_small_headers_also_reach_the_ceiling(client: TestClient) -> None:
+    """The limit is on the block, not on any single header - otherwise it is
+    trivially evaded by splitting one large value across many names."""
+    from saivio_core.gateway.boundary import MAX_HEADER_BYTES
+
+    headers = dict(_auth())
+    for index in range(60):
+        headers[f"X-Pad-{index}"] = "A" * 400
+    assert sum(len(k) + len(v) + 4 for k, v in headers.items()) > MAX_HEADER_BYTES
+
+    assert client.get("/v1/ping", headers=headers).status_code == 431
