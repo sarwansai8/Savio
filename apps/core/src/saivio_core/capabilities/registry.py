@@ -70,6 +70,12 @@ from saivio_core.capabilities.url_reputation import (
     URL_REPUTATION_DOMAIN,
     DomainReputationExecutor,
 )
+from saivio_core.capabilities.workspace_resume import (
+    WORKSPACE_RESUME,
+    FilesystemRecentFiles,
+    RecentFiles,
+    WorkspaceResumeExecutor,
+)
 from saivio_core.config import Settings
 from saivio_core.egress import EgressClient, ProviderContract
 from saivio_core.execution import Dispatcher, Executor
@@ -146,6 +152,9 @@ class CapabilityDependencies:
     #: Same seam, same reason as ``index`` and ``opener``.
     projects: ProjectIndex = field(default_factory=FilesystemProjectIndex)
     project_opener: ProjectOpener = field(default_factory=SystemProjectOpener)
+    #: The most recently touched files inside one project. Reported, never
+    #: opened - see ``workspace_resume`` for why that restraint matters.
+    recent_files: RecentFiles = field(default_factory=FilesystemRecentFiles)
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,6 +355,34 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
                 "editor",
                 "pid",
                 "opened_at",
+            }
+        ),
+    ),
+    CapabilityContract(
+        capability=WORKSPACE_RESUME,
+        executor_factory=lambda deps: WorkspaceResumeExecutor(
+            projects=deps.projects,
+            opener=deps.project_opener,
+            recent=deps.recent_files,
+        ),
+        method="POST",
+        path="/v1/workspace/resume",
+        # A project walk plus one bounded file walk inside the chosen project.
+        timeout=30.0,
+        evidence_keys=frozenset(
+            {
+                "project",
+                "path",
+                "marker",
+                "modified_at",
+                "matches",
+                "chosen_by",
+                "editor",
+                "pid",
+                "recent_files",
+                "last_file",
+                "last_file_at",
+                "resumed_at",
             }
         ),
     ),

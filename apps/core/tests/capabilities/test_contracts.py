@@ -113,6 +113,19 @@ class _StubProjectOpener:
         return OpenedProject(pid=4444, editor="recorded")
 
 
+class _StubRecentFiles:
+    def recent(self, project: Path, limit: int) -> list[IndexedFile]:
+        return [
+            IndexedFile(
+                name="planner.py",
+                path="/indexed/saivio/planner.py",
+                extension="py",
+                size_bytes=512,
+                modified_at=1_700_000_000.0,
+            )
+        ]
+
+
 def _deps(settings: Settings | None = None) -> CapabilityDependencies:
     """Dependencies for building executors under test.
 
@@ -132,6 +145,7 @@ def _deps(settings: Settings | None = None) -> CapabilityDependencies:
         opener=_StubOpener(),
         projects=_StubProjects(),
         project_opener=_StubProjectOpener(),
+        recent_files=_StubRecentFiles(),
     )
 
 
@@ -386,6 +400,8 @@ def _representative_request(
         return ExecutionRequest(contract.capability.id, target="8.8.8.8")
     if contract.capability.id == "dns.resolve":
         return ExecutionRequest(contract.capability.id, target="example.com")
+    if contract.capability.id == "workspace.resume":
+        return ExecutionRequest(contract.capability.id, target="saivio")
     if contract.capability.id == "project.open":
         return ExecutionRequest(contract.capability.id, target="saivio")
     if contract.capability.id == "file.open":
