@@ -14,7 +14,7 @@ from saivio_core.security.environment import (
     build_child_environment,
     scrub_token,
 )
-from saivio_core.security.process import ChildResult, run_child
+from saivio_core.security.process import ChildResult, run_child, spawn_detached
 from saivio_core.security.token import (
     SecretSink,
     SecurityBootstrapError,
@@ -42,4 +42,5 @@ __all__ = [
     "load_token",
     "run_child",
     "scrub_token",
+    "spawn_detached",
 ]

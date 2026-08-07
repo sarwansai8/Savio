@@ -51,14 +51,66 @@ scanned filename cannot become command injection.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from saivio_core.security.environment import build_child_environment
 
-__all__ = ["ChildResult", "run_child"]
+__all__ = ["ChildResult", "run_child", "spawn_detached"]
+
+
+def spawn_detached(executable: Path) -> int:
+    """Start ``executable`` so it outlives the sidecar, and return its pid.
+
+    The counterpart to ``run_child``: that one runs a program *for* an answer
+    and waits, this one hands a program to the user and forgets it. A desktop
+    application must not be parented to the sidecar - it would die when the
+    sidecar does, which is not what "open Chrome" means.
+
+    It lives here rather than beside its caller because this is the module
+    allowed to touch ``subprocess`` (ADR-001 §6.3, enforced by TID251). The rule
+    exists so environment sanitisation cannot be bypassed by a caller who did
+    not think about it, and a spawn that skipped ``build_child_environment``
+    would hand the session token to a browser.
+
+    stdio goes to DEVNULL in both directions. The sidecar's stdout is the
+    readiness protocol and its stderr is the journal (ADR-001 §5.2), so an
+    inherited handle would let a launched application corrupt either stream.
+
+    Takes an executable and no arguments, deliberately. Arguments are the part a
+    caller could influence; refusing to forward any keeps this primitive
+    incapable of being turned into "run this command line".
+
+    Windows detachment flags are reasoned from the documented API and are
+    **UNVERIFIED** here - the development sandbox is Linux (B1).
+    """
+    creation_flags = 0
+    start_new_session = False
+    if sys.platform.startswith("win"):  # pragma: no cover - Windows-only, UNVERIFIED
+        creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+    else:
+        start_new_session = True
+
+    process = subprocess.Popen(  # noqa: S603 - a resolved allowlist entry, never caller text
+        [str(executable)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=build_child_environment(),
+        cwd=os.path.expanduser("~"),
+        close_fds=True,
+        shell=False,
+        start_new_session=start_new_session,
+        creationflags=creation_flags,
+    )
+    return process.pid
+
 
 #: Default ceiling for a child process. Scanners that legitimately need longer
 #: pass an explicit value; the point is that "no limit" is never the default.
