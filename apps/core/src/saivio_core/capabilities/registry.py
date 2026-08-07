@@ -39,6 +39,12 @@ from saivio_core.capabilities.dns_resolve import (
     RECORD_TYPES,
     DnsResolveExecutor,
 )
+from saivio_core.capabilities.file_find import (
+    FILE_FIND,
+    FileFindExecutor,
+    FileIndex,
+    FilesystemIndex,
+)
 from saivio_core.capabilities.file_hash import FILE_HASH_CAPABILITY, FileHashExecutor
 from saivio_core.capabilities.ip_reputation import (
     IP_REPUTATION,
@@ -114,6 +120,10 @@ class CapabilityDependencies:
     #: for a mutating capability would otherwise mean the test suite launches
     #: real applications.
     launcher: ProcessLauncher = field(default_factory=SystemLauncher)
+    #: Where a search looks. Defaulted and overridden by the standard for the
+    #: same reason as ``launcher``: a filesystem-backed index would make the
+    #: standard's assertions depend on which folders exist on the test machine.
+    index: FileIndex = field(default_factory=FilesystemIndex)
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +256,29 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
         # slow application.
         timeout=15.0,
         evidence_keys=frozenset({"application", "executable", "pid", "platform", "launched_at"}),
+    ),
+    CapabilityContract(
+        capability=FILE_FIND,
+        executor_factory=lambda deps: FileFindExecutor(index=deps.index),
+        method="POST",
+        path="/v1/file/find",
+        # A bounded walk of the declared roots. MAX_FILES_SCANNED caps the work
+        # regardless, so this is the ceiling on a cold cache over a large
+        # Documents folder rather than an expected duration.
+        timeout=30.0,
+        evidence_keys=frozenset(
+            {
+                "name",
+                "path",
+                "extension",
+                "size_bytes",
+                "modified_at",
+                "matches",
+                "truncated",
+                "roots_searched",
+                "searched_at",
+            }
+        ),
     ),
 )
 

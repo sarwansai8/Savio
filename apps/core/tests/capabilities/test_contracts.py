@@ -26,6 +26,7 @@ import pytest
 from saivio_core.authz import EgressClass, RiskTier
 from saivio_core.capabilities import contracts
 from saivio_core.capabilities.app_launch import LaunchedProcess
+from saivio_core.capabilities.file_find import IndexedFile
 from saivio_core.capabilities.registry import (
     MAX_CAPABILITY_TIMEOUT_SECONDS,
     CapabilityContract,
@@ -56,6 +57,30 @@ class _RecordingLauncher:
         return LaunchedProcess(pid=4242, executable=f"/recorded/{application}")
 
 
+class _StubIndex:
+    """A ``FileIndex`` with a declared root and a fixed answer.
+
+    Not a filesystem: the standard asserts a representative execution succeeds,
+    and a real index would make that depend on which folders exist wherever the
+    tests happen to run.
+    """
+
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        return (Path("/indexed"),)
+
+    def search(self, query: str, *, extension: str | None, limit: int) -> list[IndexedFile]:
+        return [
+            IndexedFile(
+                name="report.pdf",
+                path="/indexed/report.pdf",
+                extension="pdf",
+                size_bytes=1024,
+                modified_at=1_700_000_000.0,
+            )
+        ]
+
+
 def _deps(settings: Settings | None = None) -> CapabilityDependencies:
     """Dependencies for building executors under test.
 
@@ -71,6 +96,7 @@ def _deps(settings: Settings | None = None) -> CapabilityDependencies:
         # test suite. The recorder keeps every other assertion (status, evidence
         # shape, scalars, dispatchability) honest while the machine is untouched.
         launcher=_RecordingLauncher(),
+        index=_StubIndex(),
     )
 
 
@@ -325,6 +351,8 @@ def _representative_request(
         return ExecutionRequest(contract.capability.id, target="8.8.8.8")
     if contract.capability.id == "dns.resolve":
         return ExecutionRequest(contract.capability.id, target="example.com")
+    if contract.capability.id == "file.find":
+        return ExecutionRequest(contract.capability.id, target="report")
     if contract.capability.id == "app.launch":
         # An allowlisted name. Resolution and spawning are the recorder's job;
         # what this exercises is the scoping, the evidence shape and the route.
