@@ -27,6 +27,7 @@ from saivio_core.authz import EgressClass, RiskTier
 from saivio_core.capabilities import contracts
 from saivio_core.capabilities.app_launch import LaunchedProcess
 from saivio_core.capabilities.file_find import IndexedFile
+from saivio_core.capabilities.file_open import OpenedFile
 from saivio_core.capabilities.registry import (
     MAX_CAPABILITY_TIMEOUT_SECONDS,
     CapabilityContract,
@@ -81,6 +82,13 @@ class _StubIndex:
         ]
 
 
+class _StubOpener:
+    """Reports an open without performing one."""
+
+    def open(self, path: Path) -> OpenedFile:
+        return OpenedFile(pid=4343, handler="recorded")
+
+
 def _deps(settings: Settings | None = None) -> CapabilityDependencies:
     """Dependencies for building executors under test.
 
@@ -97,6 +105,7 @@ def _deps(settings: Settings | None = None) -> CapabilityDependencies:
         # shape, scalars, dispatchability) honest while the machine is untouched.
         launcher=_RecordingLauncher(),
         index=_StubIndex(),
+        opener=_StubOpener(),
     )
 
 
@@ -351,6 +360,8 @@ def _representative_request(
         return ExecutionRequest(contract.capability.id, target="8.8.8.8")
     if contract.capability.id == "dns.resolve":
         return ExecutionRequest(contract.capability.id, target="example.com")
+    if contract.capability.id == "file.open":
+        return ExecutionRequest(contract.capability.id, target="report")
     if contract.capability.id == "file.find":
         return ExecutionRequest(contract.capability.id, target="report")
     if contract.capability.id == "app.launch":

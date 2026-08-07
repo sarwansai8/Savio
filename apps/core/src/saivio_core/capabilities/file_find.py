@@ -55,6 +55,7 @@ __all__ = [
     "FileIndex",
     "FilesystemIndex",
     "IndexedFile",
+    "extension_filter",
     "searchable",
 ]
 
@@ -122,7 +123,7 @@ def searchable(query: str) -> str | None:
     return candidate.lower()
 
 
-def _extension_of(value: object) -> str | None:
+def extension_filter(value: object) -> str | None:
     """A normalised extension filter, or ``None`` for "any"."""
     if not isinstance(value, str):
         return None
@@ -258,7 +259,7 @@ class FileFindExecutor:
                 detail="no_indexed_locations",
             )
 
-        extension = _extension_of(request.parameters.get("extension"))
+        extension = extension_filter(request.parameters.get("extension"))
         try:
             matches = self._index.search(query, extension=extension, limit=MAX_RESULTS)
         except OSError as error:

@@ -52,6 +52,7 @@ scanned filename cannot become command injection.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -60,7 +61,63 @@ from pathlib import Path
 
 from saivio_core.security.environment import build_child_environment
 
-__all__ = ["ChildResult", "run_child", "spawn_detached"]
+__all__ = [
+    "DEFAULT_HANDLERS",
+    "ChildResult",
+    "open_with_default_handler",
+    "run_child",
+    "spawn_detached",
+]
+
+#: The platform's "open this with whatever is registered" command.
+DEFAULT_HANDLERS = {"win32": "explorer.exe", "darwin": "open", "linux": "xdg-open"}
+
+
+def open_with_default_handler(path: Path) -> tuple[int, str] | None:
+    """Open ``path`` with the platform handler. ``(pid, handler)``, or ``None``.
+
+    ``None`` means no handler is installed - a headless Linux box with no
+    ``xdg-open``. That is *unavailable*, not *opened*, and the caller must not
+    render it as success.
+
+    The one place in Saivio where a path becomes a process argument. That makes
+    the caller's obligation explicit and narrow: **``path`` must be a location
+    the system produced, never a string the caller supplied.** ``file.open``
+    satisfies it by only ever passing a path its scoped index returned.
+
+    ``shell=False`` as everywhere, so a filename containing a quote, a semicolon
+    or a metacharacter is one argument rather than a command line. That is what
+    makes passing an argument safe at all; the scope check above is what makes
+    it *correct*.
+
+    Windows uses ``explorer.exe`` rather than ``os.startfile`` so the call has a
+    pid to report and one code path to test. **UNVERIFIED** on Windows - the
+    development sandbox is Linux (B1).
+    """
+    handler = DEFAULT_HANDLERS.get(
+        "win32"
+        if sys.platform.startswith("win")
+        else "darwin"
+        if sys.platform.startswith("darwin")
+        else "linux",
+        "xdg-open",
+    )
+    located = shutil.which(handler)
+    if located is None:
+        return None
+
+    process = subprocess.Popen(  # noqa: S603 - argv is a list; path is index-produced
+        [located, str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=build_child_environment(),
+        cwd=os.path.expanduser("~"),
+        close_fds=True,
+        shell=False,
+        start_new_session=not sys.platform.startswith("win"),
+    )
+    return process.pid, handler
 
 
 def spawn_detached(executable: Path) -> int:

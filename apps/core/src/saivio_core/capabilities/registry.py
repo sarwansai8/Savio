@@ -46,6 +46,12 @@ from saivio_core.capabilities.file_find import (
     FilesystemIndex,
 )
 from saivio_core.capabilities.file_hash import FILE_HASH_CAPABILITY, FileHashExecutor
+from saivio_core.capabilities.file_open import (
+    FILE_OPEN,
+    FileOpener,
+    FileOpenExecutor,
+    SystemFileOpener,
+)
 from saivio_core.capabilities.ip_reputation import (
     IP_REPUTATION,
     IP_REPUTATION_PROVIDER,
@@ -124,6 +130,10 @@ class CapabilityDependencies:
     #: same reason as ``launcher``: a filesystem-backed index would make the
     #: standard's assertions depend on which folders exist on the test machine.
     index: FileIndex = field(default_factory=FilesystemIndex)
+    #: How a found file is handed to its application. Same seam, same reason:
+    #: the standard must exercise ``file.open`` without opening documents on
+    #: the machine running the tests.
+    opener: FileOpener = field(default_factory=SystemFileOpener)
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +287,29 @@ CONTRACTS: tuple[CapabilityContract, ...] = (
                 "truncated",
                 "roots_searched",
                 "searched_at",
+            }
+        ),
+    ),
+    CapabilityContract(
+        capability=FILE_OPEN,
+        executor_factory=lambda deps: FileOpenExecutor(index=deps.index, opener=deps.opener),
+        method="POST",
+        path="/v1/file/open",
+        # The search dominates; handing the path to the platform handler returns
+        # as soon as the handler process exists.
+        timeout=30.0,
+        evidence_keys=frozenset(
+            {
+                "name",
+                "path",
+                "extension",
+                "size_bytes",
+                "modified_at",
+                "matches",
+                "ambiguous",
+                "pid",
+                "handler",
+                "opened_at",
             }
         ),
     ),
