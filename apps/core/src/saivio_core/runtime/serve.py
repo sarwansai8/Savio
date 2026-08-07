@@ -35,7 +35,15 @@ from saivio_core.runtime.lifecycle import Lifecycle, SidecarState
 from saivio_core.runtime.supervision import watch_for_parent_exit
 from saivio_core.security import bootstrap_session_token
 
-__all__ = ["run_sidecar"]
+__all__ = ["MAX_HEADER_BYTES", "run_sidecar"]
+
+#: Ceiling on the request header block, in bytes.
+#:
+#: 16 KiB is h11's own default, chosen deliberately over a fresh number: the
+#: goal here is to stop the limit varying by environment, not to retune it. It
+#: also sits in the same range as common server defaults (nginx 8 KB buffers,
+#: Apache's 8190-byte limit), so it refuses nothing a legitimate client sends.
+MAX_HEADER_BYTES = 16 * 1024
 
 
 def run_sidecar(*, ready_stream: TextIO | None = None, journal: Journal | None = None) -> int:
@@ -101,6 +109,20 @@ def run_sidecar(*, ready_stream: TextIO | None = None, journal: Journal | None =
             # We own the socket, so uvicorn must not install handlers that
             # would race with our own shutdown path.
             lifespan="on",
+            # Both of the following make an existing protection *ours* rather
+            # than inherited. uvicorn defaults to http="auto", which selects
+            # httptools when it is importable and h11 otherwise - and only h11
+            # bounds the header block. So the sidecar's resistance to an
+            # oversized header depended on whether an optional C extension
+            # happened to be installed, which is not a security control.
+            #
+            # CI found this: the same commit refused a 100 KB header locally
+            # (h11) and accepted it on the runner (httptools present).
+            http="h11",
+            # Stated rather than inherited. The value is h11's own default, so
+            # this pins the behaviour that was already in force wherever the
+            # limit worked - it does not introduce a new tuned number.
+            h11_max_incomplete_event_size=MAX_HEADER_BYTES,
         )
     )
 
